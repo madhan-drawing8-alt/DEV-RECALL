@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Search as SearchIcon } from "lucide-react";
+import { AlertTriangle, BrainCircuit, Search as SearchIcon } from "lucide-react";
 import { Link } from "react-router-dom";
 import { ExperienceDetailModal } from "../components/experiences/ExperienceDetailModal";
 import { ExperienceFormModal } from "../components/experiences/ExperienceFormModal";
@@ -7,6 +7,7 @@ import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import {
   EXPERIENCE_TYPE_OPTIONS,
   ExperienceTypeBadge,
+  HindsightSyncBadge,
   VerificationStatusBadge,
 } from "../components/ui/ExperienceBadges";
 import { PageHeader } from "../components/ui/PageHeader";
@@ -15,7 +16,9 @@ import { useToast } from "../contexts/ToastContext";
 import {
   deleteExperience,
   fetchProjects,
+  recallExperiences,
   searchExperiences,
+  syncExperience,
   updateExperience,
 } from "../services/api";
 import type {
@@ -23,20 +26,34 @@ import type {
   ExperiencePayload,
   ExperienceType,
   Project,
+  RecallBudget,
+  RecalledExperienceItem,
 } from "../types/api";
+
+type SearchMode = "keyword" | "semantic";
 
 const PAGE_SIZE = 15;
 
 export function SearchPage() {
   const { showToast } = useToast();
 
+  const [mode, setMode] = useState<SearchMode>("keyword");
   const [query, setQuery] = useState("");
   const [experienceType, setExperienceType] = useState<ExperienceType | "">("");
   const [projectId, setProjectId] = useState("");
   const [technology, setTechnology] = useState("");
+  const [recallBudget, setRecallBudget] = useState<RecallBudget>("low");
 
   const [projects, setProjects] = useState<Project[]>([]);
-  const [results, setResults] = useState<Experience[]>([]);
+  const [keywordResults, setKeywordResults] = useState<Experience[]>([]);
+  const [recallResults, setRecallResults] = useState<RecalledExperienceItem[]>(
+    [],
+  );
+  const [recallStatus, setRecallStatus] = useState<
+    "idle" | "ok" | "disabled" | "unavailable"
+  >("idle");
+  const [recallError, setRecallError] = useState<string | null>(null);
+
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [hasSearched, setHasSearched] = useState(false);
@@ -47,8 +64,9 @@ export function SearchPage() {
   const [editingExp, setEditingExp] = useState<Experience | null>(null);
   const [deletingExp, setDeletingExp] = useState<Experience | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
 
-  const executeSearch = useCallback(
+  const executeKeywordSearch = useCallback(
     async (
       targetPage: number,
       params: {
@@ -69,12 +87,15 @@ export function SearchPage() {
           page: targetPage,
           pageSize: PAGE_SIZE,
         });
-        setResults(resp.items);
+        setKeywordResults(resp.items);
         setTotal(resp.total);
         setPage(resp.page);
         setHasSearched(
           Boolean(
-            params.q.trim() || params.type || params.projId || params.tech.trim(),
+            params.q.trim() ||
+              params.type ||
+              params.projId ||
+              params.tech.trim(),
           ),
         );
       } catch (error) {
@@ -88,20 +109,119 @@ export function SearchPage() {
     [],
   );
 
+  const executeSemanticRecall = useCallback(
+    async (params: {
+      q: string;
+      type: ExperienceType | "";
+      projId: string;
+      tech: string;
+      budget: RecallBudget;
+    }) => {
+      const trimmed = params.q.trim();
+      if (!trimmed) {
+        setRecallResults([]);
+        setTotal(0);
+        setRecallStatus("idle");
+        setRecallError(null);
+        setIsLoading(false);
+        setHasSearched(false);
+        return;
+      }
+
+      setIsLoading(true);
+      setErrorMessage(null);
+      setRecallError(null);
+      try {
+        const resp = await recallExperiences({
+          query: trimmed,
+          experienceType: params.type,
+          projectId: params.projId || undefined,
+          technology: params.tech,
+          budget: params.budget,
+          limit: PAGE_SIZE,
+        });
+        setRecallResults(resp.items);
+        setTotal(resp.total);
+        setRecallStatus(resp.hindsight_status);
+        setRecallError(resp.error);
+        setHasSearched(true);
+      } catch (error) {
+        setRecallResults([]);
+        setTotal(0);
+        setRecallStatus("unavailable");
+        setErrorMessage(
+          error instanceof Error
+            ? error.message
+            : "Semantic recall request failed.",
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     void fetchProjects(1, 100)
       .then((res) => setProjects(res.items))
       .catch(() => undefined);
-    void executeSearch(1, { q: "", type: "", projId: "", tech: "" });
-  }, [executeSearch]);
+    void executeKeywordSearch(1, { q: "", type: "", projId: "", tech: "" });
+  }, [executeKeywordSearch]);
+
+  const handleModeSwitch = (nextMode: SearchMode) => {
+    if (nextMode === mode) {
+      return;
+    }
+    setMode(nextMode);
+    setErrorMessage(null);
+    setRecallError(null);
+
+    if (nextMode === "keyword") {
+      void executeKeywordSearch(1, {
+        q: query,
+        type: experienceType,
+        projId: projectId,
+        tech: technology,
+      });
+    } else if (query.trim()) {
+      void executeSemanticRecall({
+        q: query,
+        type: experienceType,
+        projId: projectId,
+        tech: technology,
+        budget: recallBudget,
+      });
+    } else {
+      setRecallResults([]);
+      setTotal(0);
+      setRecallStatus("idle");
+      setHasSearched(false);
+      setIsLoading(false);
+    }
+  };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void executeSearch(1, {
+    if (mode === "keyword") {
+      void executeKeywordSearch(1, {
+        q: query,
+        type: experienceType,
+        projId: projectId,
+        tech: technology,
+      });
+      return;
+    }
+
+    if (!query.trim()) {
+      setErrorMessage("Enter a problem description or query for semantic recall.");
+      return;
+    }
+    void executeSemanticRecall({
       q: query,
       type: experienceType,
       projId: projectId,
       tech: technology,
+      budget: recallBudget,
     });
   };
 
@@ -110,7 +230,35 @@ export function SearchPage() {
     setExperienceType("");
     setProjectId("");
     setTechnology("");
-    void executeSearch(1, { q: "", type: "", projId: "", tech: "" });
+    setErrorMessage(null);
+    setRecallError(null);
+    if (mode === "keyword") {
+      void executeKeywordSearch(1, { q: "", type: "", projId: "", tech: "" });
+    } else {
+      setRecallResults([]);
+      setTotal(0);
+      setRecallStatus("idle");
+      setHasSearched(false);
+    }
+  };
+
+  const refreshActiveView = async () => {
+    if (mode === "keyword") {
+      await executeKeywordSearch(page, {
+        q: query,
+        type: experienceType,
+        projId: projectId,
+        tech: technology,
+      });
+    } else if (query.trim()) {
+      await executeSemanticRecall({
+        q: query,
+        type: experienceType,
+        projId: projectId,
+        tech: technology,
+        budget: recallBudget,
+      });
+    }
   };
 
   const handleSaveEdit = async (payload: ExperiencePayload) => {
@@ -120,12 +268,31 @@ export function SearchPage() {
     await updateExperience(editingExp.id, payload);
     showToast("Engineering experience updated.", "success");
     setEditingExp(null);
-    await executeSearch(page, {
-      q: query,
-      type: experienceType,
-      projId: projectId,
-      tech: technology,
-    });
+    await refreshActiveView();
+  };
+
+  const handleRetrySync = async (exp: Experience) => {
+    setSyncingId(exp.id);
+    try {
+      const updated = await syncExperience(exp.id);
+      if (viewingExp?.id === updated.id) {
+        setViewingExp(updated);
+      }
+      showToast(
+        updated.hindsight_sync_status === "synced"
+          ? "Synced experience to Hindsight."
+          : updated.hindsight_sync_error || "Hindsight sync failed.",
+        updated.hindsight_sync_status === "synced" ? "success" : "error",
+      );
+      await refreshActiveView();
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Failed to retry sync.",
+        "error",
+      );
+    } finally {
+      setSyncingId(null);
+    }
   };
 
   const handleDelete = async () => {
@@ -137,12 +304,7 @@ export function SearchPage() {
       await deleteExperience(deletingExp.id);
       showToast("Engineering experience deleted.", "success");
       setDeletingExp(null);
-      await executeSearch(page, {
-        q: query,
-        type: experienceType,
-        projId: projectId,
-        tech: technology,
-      });
+      await refreshActiveView();
     } catch (error) {
       showToast(
         error instanceof Error ? error.message : "Failed to delete experience.",
@@ -159,9 +321,48 @@ export function SearchPage() {
     <div className="space-y-6">
       <PageHeader
         title="Search"
-        description="Keyword search across your engineering experience titles, descriptions, problem context, technologies, and types."
-        badge={<StatusBadge variant="info">SQLite Keyword Search</StatusBadge>}
+        description="Find past engineering experiences using exact SQLite keyword search or Hindsight semantic memory recall."
+        badge={
+          <StatusBadge variant="info">
+            {mode === "keyword" ? "SQLite Keyword Search" : "Hindsight Semantic Recall"}
+          </StatusBadge>
+        }
       />
+
+      <div
+        role="tablist"
+        aria-label="Search mode"
+        className="inline-flex rounded-xl border border-zinc-800/80 bg-[#0c0f15] p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "keyword"}
+          onClick={() => handleModeSwitch("keyword")}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+            mode === "keyword"
+              ? "bg-zinc-800 text-zinc-100"
+              : "text-zinc-400 hover:text-zinc-200"
+          }`}
+        >
+          <SearchIcon className="h-3.5 w-3.5" />
+          Keyword Search
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "semantic"}
+          onClick={() => handleModeSwitch("semantic")}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+            mode === "semantic"
+              ? "bg-indigo-600 text-white"
+              : "text-zinc-400 hover:text-zinc-200"
+          }`}
+        >
+          <BrainCircuit className="h-3.5 w-3.5" />
+          Semantic Recall
+        </button>
+      </div>
 
       <form
         onSubmit={handleSubmit}
@@ -175,7 +376,11 @@ export function SearchPage() {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search title, description, context, technologies, or type..."
+              placeholder={
+                mode === "keyword"
+                  ? "Search title, description, context, technologies, or type..."
+                  : "Describe the problem or context you want to recall from Hindsight..."
+              }
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
             />
           </div>
@@ -184,11 +389,21 @@ export function SearchPage() {
             disabled={isLoading}
             className="rounded-lg bg-indigo-600 px-5 py-2.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
           >
-            {isLoading ? "Searching..." : "Search"}
+            {isLoading
+              ? mode === "keyword"
+                ? "Searching..."
+                : "Recalling..."
+              : mode === "keyword"
+                ? "Search"
+                : "Recall"}
           </button>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div
+          className={`grid gap-3 ${
+            mode === "semantic" ? "sm:grid-cols-4" : "sm:grid-cols-3"
+          }`}
+        >
           <div className="space-y-1">
             <label
               htmlFor="search-type"
@@ -251,12 +466,34 @@ export function SearchPage() {
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
             />
           </div>
+
+          {mode === "semantic" ? (
+            <div className="space-y-1">
+              <label
+                htmlFor="recall-budget"
+                className="block text-xs text-zinc-400"
+              >
+                Recall Depth
+              </label>
+              <select
+                id="recall-budget"
+                value={recallBudget}
+                onChange={(e) => setRecallBudget(e.target.value as RecallBudget)}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="low">Low (Fast)</option>
+                <option value="mid">Medium</option>
+                <option value="high">High (Deep)</option>
+              </select>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-3 text-xs text-zinc-500">
           <span>
-            Scoped strictly to your account. Semantic / Hindsight recall is
-            deferred to a later phase.
+            {mode === "keyword"
+              ? "SQLite keyword search scoped strictly to your account."
+              : "Hindsight semantic recall returns matching memories hydrated from your SQLite records (no AI-generated summaries)."}
           </span>
           {hasSearched ? (
             <button
@@ -279,31 +516,197 @@ export function SearchPage() {
         </div>
       ) : null}
 
+      {mode === "semantic" &&
+      (recallStatus === "unavailable" || recallStatus === "disabled") ? (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <p className="font-medium">
+                {recallStatus === "disabled"
+                  ? "Hindsight semantic recall is currently disabled."
+                  : "Hindsight semantic recall is temporarily unavailable."}
+              </p>
+              <p className="mt-1 text-xs opacity-90">
+                {recallError ||
+                  "Use SQLite Keyword Search to query your engineering experiences."}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch("keyword")}
+            className="shrink-0 self-start rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-500/25 sm:self-auto"
+          >
+            Switch to Keyword Search
+          </button>
+        </div>
+      ) : null}
+
       <section className="space-y-3">
         <div className="flex items-center justify-between text-xs text-zinc-400">
           <span>
-            {total} matching {total === 1 ? "experience" : "experiences"}
+            {mode === "semantic" && recallStatus === "idle"
+              ? "Enter a query to run Hindsight semantic recall."
+              : `${total} matching ${total === 1 ? "experience" : "experiences"}`}
           </span>
         </div>
 
         {isLoading ? (
           <div className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-8 text-sm text-zinc-400">
-            Searching database...
+            {mode === "keyword"
+              ? "Searching SQLite database..."
+              : "Querying Hindsight semantic memory..."}
           </div>
-        ) : results.length === 0 ? (
+        ) : mode === "keyword" ? (
+          keywordResults.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-zinc-800 bg-[#10131a] p-10 text-center">
+              <p className="text-sm font-medium text-zinc-200">
+                No matching engineering experiences found.
+              </p>
+              <p className="mt-1 text-xs text-zinc-400">
+                Try different keywords, clear filters, or try Semantic Recall.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="space-y-3">
+                {keywordResults.map((exp) => (
+                  <article
+                    key={exp.id}
+                    className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 transition-colors hover:border-zinc-700/80"
+                  >
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ExperienceTypeBadge type={exp.experience_type} />
+                          <VerificationStatusBadge
+                            status={exp.verification_status}
+                          />
+                          <HindsightSyncBadge
+                            status={exp.hindsight_sync_status}
+                          />
+                          <Link
+                            to={`/projects/${exp.project_id}`}
+                            className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-xs text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+                          >
+                            {exp.project_name}
+                          </Link>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setViewingExp(exp)}
+                          className="text-left text-base font-medium text-zinc-100 hover:text-indigo-300"
+                        >
+                          {exp.title}
+                        </button>
+
+                        <p className="line-clamp-2 text-sm text-zinc-400">
+                          {exp.description}
+                        </p>
+
+                        {exp.technologies.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {exp.technologies.map((tech) => (
+                              <span
+                                key={tech}
+                                className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-300"
+                              >
+                                {tech}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setViewingExp(exp)}
+                        className="shrink-0 self-start rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                      >
+                        View Details
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              {totalPages > 1 ? (
+                <div className="flex items-center justify-between border-t border-zinc-800/80 pt-4 text-xs text-zinc-400">
+                  <span>
+                    Page {page} of {totalPages}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={page <= 1}
+                      onClick={() =>
+                        void executeKeywordSearch(Math.max(1, page - 1), {
+                          q: query,
+                          type: experienceType,
+                          projId: projectId,
+                          tech: technology,
+                        })
+                      }
+                      className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={page >= totalPages}
+                      onClick={() =>
+                        void executeKeywordSearch(
+                          Math.min(totalPages, page + 1),
+                          {
+                            q: query,
+                            type: experienceType,
+                            projId: projectId,
+                            tech: technology,
+                          },
+                        )
+                      }
+                      className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </>
+          )
+        ) : recallStatus === "idle" ? (
+          <div className="rounded-xl border border-dashed border-zinc-800 bg-[#10131a] p-10 text-center">
+            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900 text-indigo-400">
+              <BrainCircuit className="h-5 w-5" />
+            </div>
+            <p className="mt-3 text-sm font-medium text-zinc-200">
+              Hindsight Semantic Recall
+            </p>
+            <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
+              Describe a bug, architectural constraint, or technology question to
+              recall related synced engineering experiences from your projects.
+            </p>
+          </div>
+        ) : recallResults.length === 0 ? (
           <div className="rounded-xl border border-dashed border-zinc-800 bg-[#10131a] p-10 text-center">
             <p className="text-sm font-medium text-zinc-200">
-              No matching engineering experiences found.
+              No recalled engineering experiences matched this query.
             </p>
             <p className="mt-1 text-xs text-zinc-400">
-              Try different keywords, clear filters, or record new engineering
-              experiences.
+              Ensure experiences are synced to Hindsight or adjust your query and
+              filters.
             </p>
           </div>
         ) : (
-          <>
-            <div className="space-y-3">
-              {results.map((exp) => (
+          <div className="space-y-3">
+            {recallResults.map((item) => {
+              const exp = item.experience;
+              return (
                 <article
                   key={exp.id}
                   className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 transition-colors hover:border-zinc-700/80"
@@ -321,6 +724,11 @@ export function SearchPage() {
                         >
                           {exp.project_name}
                         </Link>
+                        {item.score !== null ? (
+                          <StatusBadge variant="info">
+                            Relevance: {item.score.toFixed(2)}
+                          </StatusBadge>
+                        ) : null}
                       </div>
 
                       <button
@@ -331,9 +739,20 @@ export function SearchPage() {
                         {exp.title}
                       </button>
 
-                      <p className="line-clamp-2 text-sm text-zinc-400">
+                      <p className="line-clamp-2 text-sm text-zinc-300">
                         {exp.description}
                       </p>
+
+                      {item.matched_text ? (
+                        <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-400">
+                          <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                            Matched memory snippet:{" "}
+                          </span>
+                          <span className="line-clamp-2 inline">
+                            {item.matched_text}
+                          </span>
+                        </div>
+                      ) : null}
 
                       {exp.technologies.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5 pt-1">
@@ -358,57 +777,19 @@ export function SearchPage() {
                     </button>
                   </div>
                 </article>
-              ))}
-            </div>
-
-            {totalPages > 1 ? (
-              <div className="flex items-center justify-between border-t border-zinc-800/80 pt-4 text-xs text-zinc-400">
-                <span>
-                  Page {page} of {totalPages}
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={page <= 1}
-                    onClick={() =>
-                      void executeSearch(Math.max(1, page - 1), {
-                        q: query,
-                        type: experienceType,
-                        projId: projectId,
-                        tech: technology,
-                      })
-                    }
-                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    disabled={page >= totalPages}
-                    onClick={() =>
-                      void executeSearch(Math.min(totalPages, page + 1), {
-                        q: query,
-                        type: experienceType,
-                        projId: projectId,
-                        tech: technology,
-                      })
-                    }
-                    className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </>
+              );
+            })}
+          </div>
         )}
       </section>
 
       <ExperienceDetailModal
         experience={viewingExp}
+        isSyncing={viewingExp !== null && syncingId === viewingExp.id}
         onClose={() => setViewingExp(null)}
         onEdit={(exp) => setEditingExp(exp)}
         onDelete={(exp) => setDeletingExp(exp)}
+        onRetrySync={(exp) => void handleRetrySync(exp)}
       />
 
       <ExperienceFormModal

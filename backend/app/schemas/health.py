@@ -14,6 +14,8 @@ class HealthResponse(BaseModel):
     version: str
     environment: str
     database: Literal["connected", "error"]
+    hindsight: Literal["connected", "disabled", "degraded", "unreachable"] = "disabled"
+    hindsight_version: str | None = None
     timestamp: datetime
 
 

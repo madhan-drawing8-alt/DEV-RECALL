@@ -10,13 +10,19 @@ from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.db.session import init_db
+from app.services.hindsight import HindsightService
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Initialize SQLite tables when the API server starts."""
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Initialize SQLite tables on startup and close Hindsight resources on shutdown."""
     init_db()
-    yield
+    hindsight_service = HindsightService(settings=get_settings())
+    application.state.hindsight_service = hindsight_service
+    try:
+        yield
+    finally:
+        await hindsight_service.aclose()
 
 
 def create_app() -> FastAPI:

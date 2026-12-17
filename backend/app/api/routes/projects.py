@@ -1,4 +1,4 @@
-"""User-scoped project CRUD routes."""
+"""User-scoped project CRUD routes with isolated Hindsight bank provisioning."""
 
 import re
 import uuid
@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_hindsight_service
 from app.api.serializers import get_owned_project_or_404, serialize_project
 from app.core.security import get_current_user
 from app.db.session import get_db
@@ -18,6 +19,11 @@ from app.schemas.project import (
     ProjectCreate,
     ProjectResponse,
     ProjectUpdate,
+)
+from app.services.hindsight import (
+    HindsightService,
+    build_project_bank_id,
+    resolve_project_bank_id,
 )
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -60,6 +66,17 @@ def _experience_counts_by_project(
     return {project_id: count for project_id, count in rows}
 
 
+def _project_experience_count(db: Session, project_id: str) -> int:
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(EngineeringExperience)
+            .where(EngineeringExperience.project_id == project_id)
+        )
+        or 0
+    )
+
+
 @router.get(
     "",
     response_model=PaginatedProjectsResponse,
@@ -98,26 +115,34 @@ def list_projects(
     "",
     response_model=ProjectResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a new project for the authenticated user",
+    summary="Create a new project and provision its isolated Hindsight bank",
 )
-def create_project(
+async def create_project(
     payload: ProjectCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    hindsight_service: HindsightService = Depends(get_hindsight_service),
 ) -> ProjectResponse:
-    """Create a project owned by the current user."""
+    """Persist project to SQLite first, then idempotently provision its Hindsight bank."""
+    project_id = str(uuid.uuid4())
+    bank_id = build_project_bank_id(current_user.id, project_id)
+
     project = Project(
+        id=project_id,
         name=payload.name,
         slug=_generate_unique_slug(db, payload.name),
         description=payload.description,
         technologies=payload.technologies,
         repository_url=payload.repository_url,
         status="active",
+        hindsight_bank_id=bank_id,
         owner_id=current_user.id,
     )
     db.add(project)
     db.commit()
     db.refresh(project)
+
+    await hindsight_service.ensure_project_bank(project, current_user.id)
     return serialize_project(project, experience_count=0)
 
 
@@ -133,15 +158,9 @@ def get_project(
 ) -> ProjectResponse:
     """Fetch a project owned by the authenticated user."""
     project = get_owned_project_or_404(db, project_id, current_user.id)
-    count = (
-        db.scalar(
-            select(func.count())
-            .select_from(EngineeringExperience)
-            .where(EngineeringExperience.project_id == project.id)
-        )
-        or 0
+    return serialize_project(
+        project, experience_count=_project_experience_count(db, project.id)
     )
-    return serialize_project(project, experience_count=count)
 
 
 @router.patch(
@@ -149,13 +168,14 @@ def get_project(
     response_model=ProjectResponse,
     summary="Update an owned project",
 )
-def update_project(
+async def update_project(
     project_id: str,
     payload: ProjectUpdate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    hindsight_service: HindsightService = Depends(get_hindsight_service),
 ) -> ProjectResponse:
-    """Update fields on a project owned by the authenticated user."""
+    """Update project fields in SQLite and ensure its Hindsight bank stays aligned."""
     project = get_owned_project_or_404(db, project_id, current_user.id)
     update_data = payload.model_dump(exclude_unset=True)
 
@@ -169,19 +189,45 @@ def update_project(
     if "repository_url" in update_data:
         project.repository_url = update_data["repository_url"]
 
+    if not project.hindsight_bank_id:
+        project.hindsight_bank_id = resolve_project_bank_id(project, current_user.id)
+
     db.add(project)
     db.commit()
     db.refresh(project)
 
-    count = (
-        db.scalar(
-            select(func.count())
-            .select_from(EngineeringExperience)
-            .where(EngineeringExperience.project_id == project.id)
-        )
-        or 0
+    if "description" in update_data or not project.hindsight_bank_id:
+        await hindsight_service.ensure_project_bank(project, current_user.id)
+
+    return serialize_project(
+        project, experience_count=_project_experience_count(db, project.id)
     )
-    return serialize_project(project, experience_count=count)
+
+
+@router.post(
+    "/{project_id}/sync-bank",
+    response_model=ProjectResponse,
+    summary="Idempotently provision or retry Hindsight bank creation for a project",
+)
+async def sync_project_bank(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    hindsight_service: HindsightService = Depends(get_hindsight_service),
+) -> ProjectResponse:
+    """Safely create or update the Hindsight memory bank for an owned project."""
+    project = get_owned_project_or_404(db, project_id, current_user.id)
+    bank_id = resolve_project_bank_id(project, current_user.id)
+    if project.hindsight_bank_id != bank_id:
+        project.hindsight_bank_id = bank_id
+        db.add(project)
+        db.commit()
+        db.refresh(project)
+
+    await hindsight_service.ensure_project_bank(project, current_user.id)
+    return serialize_project(
+        project, experience_count=_project_experience_count(db, project.id)
+    )
 
 
 @router.delete(
@@ -189,13 +235,19 @@ def update_project(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete an owned project and its engineering experiences",
 )
-def delete_project(
+async def delete_project(
     project_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    hindsight_service: HindsightService = Depends(get_hindsight_service),
 ) -> Response:
-    """Delete a project owned by the authenticated user."""
+    """Delete a project from SQLite first, then clean up its Hindsight bank."""
     project = get_owned_project_or_404(db, project_id, current_user.id)
+    bank_id = project.hindsight_bank_id
     db.delete(project)
     db.commit()
+
+    if bank_id:
+        await hindsight_service.delete_project_bank(bank_id)
+
     return Response(status_code=status.HTTP_204_NO_CONTENT)

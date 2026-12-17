@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Pencil,
   Plus,
+  RefreshCw,
   Trash2,
 } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -16,6 +17,7 @@ import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import {
   EXPERIENCE_TYPE_OPTIONS,
   ExperienceTypeBadge,
+  HindsightSyncBadge,
   VerificationStatusBadge,
 } from "../components/ui/ExperienceBadges";
 import { PageHeader } from "../components/ui/PageHeader";
@@ -27,6 +29,7 @@ import {
   deleteProject,
   fetchExperiences,
   fetchProject,
+  syncExperience,
   updateExperience,
   updateProject,
 } from "../services/api";
@@ -66,6 +69,7 @@ export function ProjectDetailPage() {
   const [viewingExp, setViewingExp] = useState<Experience | null>(null);
   const [deletingExp, setDeletingExp] = useState<Experience | null>(null);
   const [isDeletingExp, setIsDeletingExp] = useState(false);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     if (!projectId) {
@@ -154,6 +158,34 @@ export function ProjectDetailPage() {
       );
     } finally {
       setIsDeletingExp(false);
+    }
+  };
+
+  const handleRetrySync = async (exp: Experience) => {
+    setSyncingId(exp.id);
+    try {
+      const updated = await syncExperience(exp.id);
+      setExperiences((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      if (viewingExp?.id === updated.id) {
+        setViewingExp(updated);
+      }
+      if (updated.hindsight_sync_status === "synced") {
+        showToast("Synced experience to Hindsight.", "success");
+      } else {
+        showToast(
+          updated.hindsight_sync_error || "Hindsight sync failed.",
+          "error",
+        );
+      }
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Failed to retry sync.",
+        "error",
+      );
+    } finally {
+      setSyncingId(null);
     }
   };
 
@@ -357,6 +389,7 @@ export function ProjectDetailPage() {
                       <VerificationStatusBadge
                         status={exp.verification_status}
                       />
+                      <HindsightSyncBadge status={exp.hindsight_sync_status} />
                       <span className="text-xs text-zinc-500">
                         Updated {formatDate(exp.updated_at)}
                       </span>
@@ -386,6 +419,19 @@ export function ProjectDetailPage() {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
+                    {exp.hindsight_sync_status !== "synced" ? (
+                      <button
+                        type="button"
+                        disabled={syncingId === exp.id}
+                        onClick={() => void handleRetrySync(exp)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${syncingId === exp.id ? "animate-spin" : ""}`}
+                        />
+                        {syncingId === exp.id ? "Syncing..." : "Retry Sync"}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => setViewingExp(exp)}
@@ -451,12 +497,14 @@ export function ProjectDetailPage() {
 
       <ExperienceDetailModal
         experience={viewingExp}
+        isSyncing={viewingExp !== null && syncingId === viewingExp.id}
         onClose={() => setViewingExp(null)}
         onEdit={(exp) => {
           setEditingExp(exp);
           setExpModalOpen(true);
         }}
         onDelete={(exp) => setDeletingExp(exp)}
+        onRetrySync={(exp) => void handleRetrySync(exp)}
       />
 
       <ConfirmDialog

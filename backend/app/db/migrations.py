@@ -56,6 +56,34 @@ def run_migrations(engine: Engine) -> None:
                 )
             ),
         ),
+        (
+            "0005_add_experience_hindsight_sync_status",
+            lambda conn: _add_column_if_missing(
+                conn,
+                "engineering_experiences",
+                "hindsight_sync_status",
+                "VARCHAR(32) NOT NULL DEFAULT 'pending'",
+            ),
+        ),
+        (
+            "0006_add_experience_hindsight_sync_error",
+            lambda conn: _add_column_if_missing(
+                conn,
+                "engineering_experiences",
+                "hindsight_sync_error",
+                "TEXT",
+            ),
+        ),
+        (
+            "0007_ensure_experience_sync_status_index",
+            lambda conn: conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS "
+                    "ix_engineering_experiences_hindsight_sync_status "
+                    "ON engineering_experiences (hindsight_sync_status)"
+                )
+            ),
+        ),
     ]
 
     with engine.begin() as conn:

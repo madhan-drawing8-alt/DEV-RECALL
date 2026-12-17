@@ -72,6 +72,16 @@ class EngineeringExperience(Base, TimestampMixin):
         DateTime(timezone=True),
         nullable=True,
     )
+    hindsight_sync_status: Mapped[str] = mapped_column(
+        String(32),
+        default="pending",
+        nullable=False,
+        index=True,
+    )
+    hindsight_sync_error: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     project: Mapped["Project"] = relationship(back_populates="experiences")

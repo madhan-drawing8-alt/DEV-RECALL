@@ -1,4 +1,8 @@
-import type { ExperienceType, VerificationStatus } from "../../types/api";
+import type {
+  ExperienceType,
+  HindsightSyncStatus,
+  VerificationStatus,
+} from "../../types/api";
 import { StatusBadge } from "./StatusBadge";
 
 export const EXPERIENCE_TYPE_OPTIONS: Array<{
@@ -72,6 +76,34 @@ export function VerificationStatusBadge({
   return (
     <StatusBadge variant={STATUS_VARIANTS[key] ?? "neutral"}>
       {STATUS_LABELS[key] ?? status}
+    </StatusBadge>
+  );
+}
+
+const SYNC_VARIANTS: Record<
+  HindsightSyncStatus,
+  "success" | "neutral" | "error"
+> = {
+  synced: "success",
+  pending: "neutral",
+  failed: "error",
+};
+
+const SYNC_LABELS: Record<HindsightSyncStatus, string> = {
+  synced: "Hindsight Synced",
+  pending: "Sync Pending",
+  failed: "Sync Failed",
+};
+
+export function HindsightSyncBadge({
+  status,
+}: {
+  status: HindsightSyncStatus | string;
+}) {
+  const key = status as HindsightSyncStatus;
+  return (
+    <StatusBadge variant={SYNC_VARIANTS[key] ?? "neutral"}>
+      {SYNC_LABELS[key] ?? status}
     </StatusBadge>
   );
 }

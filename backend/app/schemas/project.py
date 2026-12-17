@@ -119,6 +119,7 @@ class ProjectResponse(BaseModel):
     repository_url: str | None
     status: str
     owner_id: str | None
+    hindsight_bank_id: str | None = None
     experience_count: int = 0
     created_at: datetime
     updated_at: datetime

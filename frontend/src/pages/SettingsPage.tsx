@@ -5,9 +5,36 @@ import { PlaceholderPanel } from "../components/ui/PlaceholderPanel";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import type { BackendHealthState } from "../hooks/useBackendHealth";
 import { API_BASE_URL } from "../services/api";
 
-export function SettingsPage() {
+interface SettingsPageProps {
+  backend: BackendHealthState;
+}
+
+function formatHindsightStatus(backend: BackendHealthState): string {
+  if (backend.connectionState === "offline") {
+    return "Backend Offline (Status Unknown)";
+  }
+  if (!backend.health) {
+    return "Checking...";
+  }
+
+  switch (backend.health.hindsight) {
+    case "connected":
+      return backend.health.hindsight_version
+        ? `Connected (Server v${backend.health.hindsight_version})`
+        : "Connected";
+    case "disabled":
+      return "Disabled (SQLite-only mode)";
+    case "degraded":
+      return "Degraded (Partial connectivity — SQLite active)";
+    case "unreachable":
+      return "Unreachable (Outage — SQLite active)";
+  }
+}
+
+export function SettingsPage({ backend }: SettingsPageProps) {
   const { user, logout } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -22,7 +49,7 @@ export function SettingsPage() {
     { label: "Interface Theme", value: "Dark (Default)" },
     { label: "Backend API Base URL", value: API_BASE_URL },
     { label: "Authentication", value: "Enabled (Bearer JWT + SQLite Sessions)" },
-    { label: "Hindsight Integration", value: "Not Configured (Later Phase)" },
+    { label: "Hindsight Memory", value: formatHindsightStatus(backend) },
     { label: "LLM Provider", value: "Not Configured (Later Phase)" },
     { label: "GitHub Repository Indexing", value: "Not Configured (Later Phase)" },
   ];
@@ -31,8 +58,8 @@ export function SettingsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Authenticated account details, client runtime configuration, and upcoming integration scope."
-        badge={<StatusBadge variant="info">Phase 2 Active</StatusBadge>}
+        description="Authenticated account details, live backend/Hindsight runtime status, and upcoming integration scope."
+        badge={<StatusBadge variant="info">Phase 3 Active</StatusBadge>}
       />
 
       {user ? (
@@ -105,9 +132,8 @@ export function SettingsPage() {
         icon={SettingsIcon}
         title="External Integrations Pending Later Phases"
         phaseLabel="Coming Later"
-        description="Hindsight memory engine synchronization, LLM provider configuration, and automated GitHub repository indexing are intentionally excluded from Phase 2."
+        description="LLM synthesis and automated GitHub repository indexing are intentionally deferred to later phases. Hindsight Cloud runtime credentials remain managed solely in backend environment configuration."
         plannedCapabilities={[
-          "Hindsight memory bank & semantic retrieval setup",
           "LLM synthesis & engineering assistant configuration",
           "GitHub App / repository indexing & PR provenance",
           "Team workspace sharing and cross-member permissions",

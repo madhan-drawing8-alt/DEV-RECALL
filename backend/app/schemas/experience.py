@@ -124,6 +124,10 @@ class ExperienceResponse(BaseModel):
     verification_status: VerificationStatus
     resolution: str | None
     source_ref: str | None
+    hindsight_memory_id: str | None = None
+    hindsight_synced_at: datetime | None = None
+    hindsight_sync_status: str = "pending"
+    hindsight_sync_error: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -135,3 +139,13 @@ class PaginatedExperiencesResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class BatchSyncResponse(BaseModel):
+    """Summary of retrying Hindsight sync across pending or failed experiences."""
+
+    attempted: int
+    synced: int
+    failed: int
+    disabled: bool
+    items: list[ExperienceResponse]

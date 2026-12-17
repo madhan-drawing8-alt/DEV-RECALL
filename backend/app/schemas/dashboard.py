@@ -1,6 +1,7 @@
 """Pydantic schemas for database-backed search and dashboard statistics."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -16,6 +17,26 @@ class SearchResponse(BaseModel):
     page: int
     page_size: int
     query: str
+
+
+class RecalledExperienceItem(BaseModel):
+    """Hydrated engineering experience matched via Hindsight semantic recall."""
+
+    experience: ExperienceResponse
+    matched_text: str
+    score: float | None = None
+    fact_type: str | None = None
+    bank_id: str
+
+
+class RecallSearchResponse(BaseModel):
+    """Response for Hindsight-backed semantic recall hydrated from SQLite."""
+
+    query: str
+    hindsight_status: Literal["ok", "disabled", "unavailable"]
+    error: str | None = None
+    total: int
+    items: list[RecalledExperienceItem]
 
 
 class ExperienceTypeCounts(BaseModel):

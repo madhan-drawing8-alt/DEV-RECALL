@@ -43,6 +43,7 @@ def serialize_project(project: Project, experience_count: int = 0) -> ProjectRes
         repository_url=project.repository_url,
         status=project.status,
         owner_id=project.owner_id,
+        hindsight_bank_id=project.hindsight_bank_id,
         experience_count=experience_count,
         created_at=project.created_at,
         updated_at=project.updated_at,
@@ -68,6 +69,10 @@ def serialize_experience(
         verification_status=experience.verification_status,  # type: ignore[arg-type]
         resolution=experience.resolution,
         source_ref=experience.source_ref,
+        hindsight_memory_id=experience.hindsight_memory_id,
+        hindsight_synced_at=experience.hindsight_synced_at,
+        hindsight_sync_status=experience.hindsight_sync_status,
+        hindsight_sync_error=experience.hindsight_sync_error,
         created_at=experience.created_at,
         updated_at=experience.updated_at,
     )

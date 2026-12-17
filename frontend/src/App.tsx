@@ -76,7 +76,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <AppLayout connectionState={backend.connectionState}>
-              <SettingsPage />
+              <SettingsPage backend={backend} />
             </AppLayout>
           </ProtectedRoute>
         }

@@ -1,5 +1,10 @@
 export type HealthStatus = "ok" | "degraded";
 export type DatabaseStatus = "connected" | "error";
+export type HindsightConnectionStatus =
+  | "connected"
+  | "disabled"
+  | "degraded"
+  | "unreachable";
 
 export interface HealthResponse {
   status: HealthStatus;
@@ -7,6 +12,8 @@ export interface HealthResponse {
   version: string;
   environment: string;
   database: DatabaseStatus;
+  hindsight: HindsightConnectionStatus;
+  hindsight_version: string | null;
   timestamp: string;
 }
 
@@ -63,6 +70,7 @@ export interface Project {
   repository_url: string | null;
   status: string;
   owner_id: string | null;
+  hindsight_bank_id: string | null;
   experience_count: number;
   created_at: string;
   updated_at: string;
@@ -90,6 +98,7 @@ export type ExperienceType =
   | "solution";
 
 export type VerificationStatus = "unverified" | "verified" | "deprecated";
+export type HindsightSyncStatus = "synced" | "pending" | "failed";
 
 export interface Experience {
   id: string;
@@ -105,6 +114,10 @@ export interface Experience {
   verification_status: VerificationStatus;
   resolution: string | null;
   source_ref: string | null;
+  hindsight_memory_id: string | null;
+  hindsight_synced_at: string | null;
+  hindsight_sync_status: HindsightSyncStatus;
+  hindsight_sync_error: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -135,6 +148,32 @@ export interface SearchResponse {
   page: number;
   page_size: number;
   query: string;
+}
+
+export type RecallBudget = "low" | "mid" | "high";
+
+export interface RecalledExperienceItem {
+  experience: Experience;
+  matched_text: string;
+  score: number | null;
+  fact_type: string | null;
+  bank_id: string;
+}
+
+export interface RecallSearchResponse {
+  query: string;
+  hindsight_status: "ok" | "disabled" | "unavailable";
+  error: string | null;
+  total: number;
+  items: RecalledExperienceItem[];
+}
+
+export interface BatchSyncResponse {
+  attempted: number;
+  synced: number;
+  failed: number;
+  disabled: boolean;
+  items: Experience[];
 }
 
 export interface ExperienceTypeCounts {

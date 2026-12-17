@@ -1,16 +1,27 @@
-import { Calendar, Code2, FolderGit2, Pencil, Trash2, X } from "lucide-react";
+import {
+  Calendar,
+  Code2,
+  FolderGit2,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Link } from "react-router-dom";
 import type { Experience } from "../../types/api";
 import {
   ExperienceTypeBadge,
+  HindsightSyncBadge,
   VerificationStatusBadge,
 } from "../ui/ExperienceBadges";
 
 interface ExperienceDetailModalProps {
   experience: Experience | null;
+  isSyncing?: boolean;
   onClose: () => void;
   onEdit: (experience: Experience) => void;
   onDelete: (experience: Experience) => void;
+  onRetrySync?: (experience: Experience) => void;
 }
 
 function formatDateTime(iso: string): string {
@@ -23,9 +34,11 @@ function formatDateTime(iso: string): string {
 
 export function ExperienceDetailModal({
   experience,
+  isSyncing = false,
   onClose,
   onEdit,
   onDelete,
+  onRetrySync,
 }: ExperienceDetailModalProps) {
   if (!experience) {
     return null;
@@ -44,6 +57,7 @@ export function ExperienceDetailModal({
             <div className="flex flex-wrap items-center gap-2">
               <ExperienceTypeBadge type={experience.experience_type} />
               <VerificationStatusBadge status={experience.verification_status} />
+              <HindsightSyncBadge status={experience.hindsight_sync_status} />
               <Link
                 to={`/projects/${experience.project_id}`}
                 onClick={onClose}
@@ -142,16 +156,32 @@ export function ExperienceDetailModal({
             </div>
           ) : null}
 
+          {experience.hindsight_sync_status === "failed" &&
+          experience.hindsight_sync_error ? (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
+            >
+              <span className="font-medium">Hindsight sync error: </span>
+              {experience.hindsight_sync_error}
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-center gap-4 border-t border-zinc-800/80 pt-4 text-xs text-zinc-500">
             <span className="inline-flex items-center gap-1.5">
               <Calendar className="h-3.5 w-3.5" />
               Created {formatDateTime(experience.created_at)}
             </span>
             <span>Updated {formatDateTime(experience.updated_at)}</span>
+            {experience.hindsight_synced_at ? (
+              <span>
+                Hindsight synced {formatDateTime(experience.hindsight_synced_at)}
+              </span>
+            ) : null}
           </div>
         </div>
 
-        <div className="mt-6 flex items-center justify-between border-t border-zinc-800/80 pt-4">
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-4">
           <button
             type="button"
             onClick={() => {
@@ -164,7 +194,20 @@ export function ExperienceDetailModal({
             Delete
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onRetrySync && experience.hindsight_sync_status !== "synced" ? (
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={() => onRetrySync(experience)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
+                />
+                {isSyncing ? "Syncing..." : "Retry Sync"}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={onClose}

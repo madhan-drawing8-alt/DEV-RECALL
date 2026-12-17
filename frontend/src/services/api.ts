@@ -1,5 +1,6 @@
 import type {
   AuthTokenResponse,
+  BatchSyncResponse,
   DashboardStatsResponse,
   Experience,
   ExperiencePayload,
@@ -10,6 +11,8 @@ import type {
   PaginatedProjectsResponse,
   Project,
   ProjectPayload,
+  RecallBudget,
+  RecallSearchResponse,
   RegisterPayload,
   SearchResponse,
   SystemOverviewResponse,
@@ -351,6 +354,33 @@ export async function deleteExperience(experienceId: string): Promise<void> {
   );
 }
 
+export async function syncExperience(
+  experienceId: string,
+): Promise<Experience> {
+  return requestJson<Experience>(
+    `/api/experiences/${encodeURIComponent(experienceId)}/sync`,
+    {
+      method: "POST",
+    },
+  );
+}
+
+export async function syncPendingExperiences(
+  projectId?: string,
+): Promise<BatchSyncResponse> {
+  const params = new URLSearchParams();
+  if (projectId) {
+    params.set("project_id", projectId);
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return requestJson<BatchSyncResponse>(
+    `/api/experiences/sync-pending${suffix}`,
+    {
+      method: "POST",
+    },
+  );
+}
+
 // --- Search & Dashboard ---
 
 export interface SearchFilterParams {
@@ -385,6 +415,41 @@ export async function searchExperiences(
   return requestJson<SearchResponse>(`/api/search?${params.toString()}`, {
     signal,
   });
+}
+
+export interface RecallSearchParams {
+  query: string;
+  experienceType?: ExperienceType | "";
+  projectId?: string;
+  technology?: string;
+  budget?: RecallBudget;
+  limit?: number;
+}
+
+export async function recallExperiences(
+  filters: RecallSearchParams,
+  signal?: AbortSignal,
+): Promise<RecallSearchResponse> {
+  const params = new URLSearchParams({
+    q: filters.query.trim(),
+    limit: String(filters.limit ?? 15),
+  });
+  if (filters.experienceType) {
+    params.set("experience_type", filters.experienceType);
+  }
+  if (filters.projectId) {
+    params.set("project_id", filters.projectId);
+  }
+  if (filters.technology?.trim()) {
+    params.set("technology", filters.technology.trim());
+  }
+  if (filters.budget) {
+    params.set("budget", filters.budget);
+  }
+  return requestJson<RecallSearchResponse>(
+    `/api/search/recall?${params.toString()}`,
+    { signal },
+  );
 }
 
 export async function fetchDashboardStats(

@@ -498,7 +498,7 @@ export function DashboardPage({ backend }: DashboardPageProps) {
           </div>
         ) : null}
 
-        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 p-4">
             <p className="text-xs text-zinc-500">API Status</p>
             <p className="mt-1.5 font-mono text-base font-semibold text-zinc-100">
@@ -518,6 +518,43 @@ export function DashboardPage({ backend }: DashboardPageProps) {
               {overview
                 ? `Dialect: ${overview.database_dialect}`
                 : "SQLAlchemy session check"}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-zinc-500">Hindsight Memory</p>
+              {health ? (
+                <StatusBadge
+                  variant={
+                    health.hindsight === "connected"
+                      ? "success"
+                      : health.hindsight === "degraded"
+                        ? "warning"
+                        : health.hindsight === "unreachable"
+                          ? "error"
+                          : "neutral"
+                  }
+                >
+                  {health.hindsight}
+                </StatusBadge>
+              ) : null}
+            </div>
+            <p className="mt-1.5 font-mono text-base font-semibold text-zinc-100">
+              {health ? health.hindsight.toUpperCase() : "UNKNOWN"}
+            </p>
+            <p className="mt-1 text-xs text-zinc-400">
+              {health
+                ? health.hindsight === "connected"
+                  ? health.hindsight_version
+                    ? `Server v${health.hindsight_version}`
+                    : "Cloud connected"
+                  : health.hindsight === "disabled"
+                    ? "Integration disabled"
+                    : health.hindsight === "degraded"
+                      ? "Service degraded"
+                      : "Outage — SQLite active"
+                : "Awaiting health check"}
             </p>
           </div>
 
