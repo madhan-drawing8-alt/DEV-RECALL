@@ -24,3 +24,143 @@ export interface SystemOverviewResponse {
   counts: DatabaseCounts;
   timestamp: string;
 }
+
+export interface User {
+  id: string;
+  email: string;
+  username: string;
+  full_name: string | null;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_at: string;
+  user: User;
+}
+
+export interface RegisterPayload {
+  email: string;
+  username: string;
+  full_name?: string;
+  password: string;
+}
+
+export interface LoginPayload {
+  identifier: string;
+  password: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  technologies: string[];
+  repository_url: string | null;
+  status: string;
+  owner_id: string | null;
+  experience_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectPayload {
+  name: string;
+  description?: string | null;
+  technologies: string[];
+  repository_url?: string | null;
+}
+
+export interface PaginatedProjectsResponse {
+  items: Project[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export type ExperienceType =
+  | "implementation"
+  | "bug"
+  | "decision"
+  | "limitation"
+  | "solution";
+
+export type VerificationStatus = "unverified" | "verified" | "deprecated";
+
+export interface Experience {
+  id: string;
+  project_id: string;
+  project_name: string;
+  author_id: string | null;
+  title: string;
+  experience_type: ExperienceType;
+  description: string;
+  problem_context: string | null;
+  implementation_details: string | null;
+  technologies: string[];
+  verification_status: VerificationStatus;
+  resolution: string | null;
+  source_ref: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExperiencePayload {
+  project_id: string;
+  title: string;
+  experience_type: ExperienceType;
+  description: string;
+  problem_context?: string | null;
+  implementation_details?: string | null;
+  technologies: string[];
+  verification_status: VerificationStatus;
+  resolution?: string | null;
+  source_ref?: string | null;
+}
+
+export interface PaginatedExperiencesResponse {
+  items: Experience[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface SearchResponse {
+  items: Experience[];
+  total: number;
+  page: number;
+  page_size: number;
+  query: string;
+}
+
+export interface ExperienceTypeCounts {
+  implementation: number;
+  bug: number;
+  decision: number;
+  limitation: number;
+  solution: number;
+}
+
+export interface RecentExperienceSummary {
+  id: string;
+  title: string;
+  experience_type: ExperienceType;
+  project_id: string;
+  project_name: string;
+  verification_status: string;
+  technologies: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DashboardStatsResponse {
+  total_projects: number;
+  total_experiences: number;
+  experiences_by_type: ExperienceTypeCounts;
+  recent_experiences: RecentExperienceSummary[];
+  recent_projects: Project[];
+}

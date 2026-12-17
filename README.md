@@ -4,7 +4,7 @@
 
 DEVRECALL is a persistent engineering memory platform designed to help software teams remember previous implementations, bugs, technical decisions, limitations, and verified solutions.
 
-This repository contains **Phase 1: Foundation Setup** — establishing the project architecture, FastAPI REST API, SQLite + SQLAlchemy relational schema, and dark-mode developer UI shell connected to the backend health endpoint.
+This repository contains **Phase 2: User & Project Management** — building on the Phase 1.5 foundation with salted PBKDF2 password hashing, JWT + SQLite session authentication, user-isolated project and engineering experience CRUD, SQLite keyword search, and live dashboard statistics.
 
 ---
 
@@ -149,6 +149,7 @@ npm run dev
   - `HOST` (`127.0.0.1`), `PORT` (`8000`)
   - `DATABASE_URL` (`sqlite:///./devrecall.db`)
   - `CORS_ORIGINS` (`http://localhost:5173,http://127.0.0.1:5173`)
+  - `JWT_SECRET_KEY`, `JWT_ALGORITHM` (`HS256`), `ACCESS_TOKEN_EXPIRE_MINUTES` (`1440`)
 - **Frontend (`frontend/.env`)**:
   - `VITE_API_BASE_URL` (`http://127.0.0.1:8000`)
 
@@ -156,7 +157,12 @@ npm run dev
 
 - `GET /` — Service metadata and documentation links
 - `GET /api/health` — Backend and SQLite database connectivity check
-- `GET /api/system/overview` — SQLite dialect and live row counts (`users`, `projects`, `engineering_experiences`)
+- `GET /api/system/overview` — SQLite dialect and system table counts
+- `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me` — Authentication & session management
+- `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{project_id}` — User-scoped project CRUD
+- `GET/POST /api/experiences`, `GET/PATCH/DELETE /api/experiences/{experience_id}` — User-scoped engineering experience CRUD
+- `GET /api/search` — Authenticated SQLite keyword search across titles, descriptions, context, technologies, and types
+- `GET /api/dashboard` — Live user-scoped project and experience statistics
 
 ---
 

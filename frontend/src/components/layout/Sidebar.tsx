@@ -3,11 +3,14 @@ import {
   BrainCircuit,
   FolderGit2,
   LayoutDashboard,
+  LogOut,
   Search,
   Settings,
   X,
 } from "lucide-react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
+import { useToast } from "../../contexts/ToastContext";
 import type { ConnectionState } from "../../hooks/useBackendHealth";
 
 interface SidebarProps {
@@ -41,6 +44,9 @@ export const STATUS_META: Record<
 
 export function Sidebar({ connectionState, isOpen, onClose }: SidebarProps) {
   const status = STATUS_META[connectionState];
+  const { user, logout } = useAuth();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
 
   useEffect(() => {
     if (!isOpen) {
@@ -54,6 +60,13 @@ export function Sidebar({ connectionState, isOpen, onClose }: SidebarProps) {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
+
+  const handleLogout = async () => {
+    await logout();
+    onClose();
+    showToast("Signed out.", "success");
+    navigate("/login", { replace: true });
+  };
 
   return (
     <>
@@ -99,7 +112,7 @@ export function Sidebar({ connectionState, isOpen, onClose }: SidebarProps) {
                   DEVRECALL
                 </span>
                 <span className="ml-2 rounded border border-zinc-700/80 bg-zinc-800/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                  v0.1
+                  v0.2
                 </span>
               </div>
             </Link>
@@ -139,7 +152,29 @@ export function Sidebar({ connectionState, isOpen, onClose }: SidebarProps) {
           ))}
         </nav>
 
-        <div className="border-t border-zinc-800/80 px-4 py-3.5">
+        <div className="space-y-3 border-t border-zinc-800/80 px-4 py-3.5">
+          {user ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-zinc-200">
+                  {user.full_name || user.username}
+                </p>
+                <p className="truncate font-mono text-[11px] text-zinc-500">
+                  @{user.username}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="shrink-0 rounded-md p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
+
           <div
             role="status"
             aria-live="polite"
@@ -151,7 +186,7 @@ export function Sidebar({ connectionState, isOpen, onClose }: SidebarProps) {
                 {status.label}
               </span>
             </div>
-            <span className="font-mono text-[11px] text-zinc-500">Phase 1</span>
+            <span className="font-mono text-[11px] text-zinc-500">Phase 2</span>
           </div>
         </div>
       </aside>

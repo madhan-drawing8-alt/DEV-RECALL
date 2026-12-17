@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
+    from app.models.auth_session import AuthSession
     from app.models.experience import EngineeringExperience
     from app.models.project import Project
 
@@ -44,6 +45,7 @@ class User(Base, TimestampMixin):
         nullable=True,
         index=True,
     )
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     projects: Mapped[list["Project"]] = relationship(
         back_populates="owner",
@@ -52,4 +54,8 @@ class User(Base, TimestampMixin):
     experiences: Mapped[list["EngineeringExperience"]] = relationship(
         back_populates="author",
         cascade="save-update, merge",
+    )
+    auth_sessions: Mapped[list["AuthSession"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
     )

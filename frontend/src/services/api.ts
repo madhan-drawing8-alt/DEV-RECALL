@@ -1,40 +1,147 @@
-import type { HealthResponse, SystemOverviewResponse } from "../types/api";
+import type {
+  AuthTokenResponse,
+  DashboardStatsResponse,
+  Experience,
+  ExperiencePayload,
+  ExperienceType,
+  HealthResponse,
+  LoginPayload,
+  PaginatedExperiencesResponse,
+  PaginatedProjectsResponse,
+  Project,
+  ProjectPayload,
+  RegisterPayload,
+  SearchResponse,
+  SystemOverviewResponse,
+  User,
+} from "../types/api";
 
 const rawBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
 export const API_BASE_URL = rawBaseUrl.replace(/\/+$/, "");
 
-export class ApiClientError extends Error {
-  readonly status?: number;
+const TOKEN_STORAGE_KEY = "devrecall_access_token";
 
-  constructor(message: string, status?: number) {
-    super(message);
-    this.name = "ApiClientError";
-    this.status = status;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+export function getStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
   }
 }
 
-async function requestJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+export function setStoredToken(token: string): void {
+  try {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+}
+
+export function clearStoredToken(): void {
+  try {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export class ApiClientError extends Error {
+  readonly status?: number;
+  readonly code?: string;
+
+  constructor(message: string, status?: number, code?: string) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function parseErrorMessage(response: Response): Promise<{
+  message: string;
+  code?: string;
+}> {
+  let message = `Request failed with status ${response.status}`;
+  let code: string | undefined;
+  try {
+    const errorBody = (await response.json()) as {
+      error?: {
+        code?: string;
+        message?: string;
+        details?: Array<{ msg?: string; loc?: Array<string | number> }>;
+      };
+    };
+    if (errorBody.error?.code) {
+      code = errorBody.error.code;
+    }
+    if (errorBody.error?.details && errorBody.error.details.length > 0) {
+      const firstDetail = errorBody.error.details[0];
+      if (firstDetail?.msg) {
+        const field = firstDetail.loc?.[firstDetail.loc.length - 1];
+        const cleaned = firstDetail.msg.replace(/^Value error,\s*/i, "");
+        message = field ? `${String(field)}: ${cleaned}` : cleaned;
+      } else if (errorBody.error.message) {
+        message = errorBody.error.message;
+      }
+    } else if (errorBody.error?.message) {
+      message = errorBody.error.message;
+    }
+  } catch {
+    // Keep fallback status message when response body is not JSON.
+  }
+  return { message, code };
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  body?: unknown;
+  auth?: boolean;
+  signal?: AbortSignal;
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const { method = "GET", body, auth = true, signal } = options;
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (auth) {
+    const token = getStoredToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
   const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-    },
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
     signal,
   });
 
   if (!response.ok) {
-    let message = `Request failed with status ${response.status}`;
-    try {
-      const errorBody = (await response.json()) as {
-        error?: { message?: string };
-      };
-      if (errorBody.error?.message) {
-        message = errorBody.error.message;
-      }
-    } catch {
-      // Keep fallback status message when response body is not JSON.
+    const { message, code } = await parseErrorMessage(response);
+    if (response.status === 401 && auth) {
+      unauthorizedHandler?.();
     }
-    throw new ApiClientError(message, response.status);
+    throw new ApiClientError(message, response.status, code);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
   }
 
   return (await response.json()) as T;
@@ -61,7 +168,11 @@ export async function fetchBackendHealth(
   if (response.ok || response.status === 503) {
     try {
       const health = (await response.json()) as HealthResponse;
-      if (health && typeof health.status === "string" && typeof health.database === "string") {
+      if (
+        health &&
+        typeof health.status === "string" &&
+        typeof health.database === "string"
+      ) {
         return { health, latencyMs };
       }
     } catch {
@@ -78,5 +189,206 @@ export async function fetchBackendHealth(
 export async function fetchSystemOverview(
   signal?: AbortSignal,
 ): Promise<SystemOverviewResponse> {
-  return requestJson<SystemOverviewResponse>("/api/system/overview", signal);
+  return requestJson<SystemOverviewResponse>("/api/system/overview", {
+    auth: false,
+    signal,
+  });
+}
+
+// --- Authentication ---
+
+export async function registerUser(
+  payload: RegisterPayload,
+): Promise<AuthTokenResponse> {
+  return requestJson<AuthTokenResponse>("/api/auth/register", {
+    method: "POST",
+    body: payload,
+    auth: false,
+  });
+}
+
+export async function loginUser(
+  payload: LoginPayload,
+): Promise<AuthTokenResponse> {
+  return requestJson<AuthTokenResponse>("/api/auth/login", {
+    method: "POST",
+    body: payload,
+    auth: false,
+  });
+}
+
+export async function logoutUser(): Promise<{ message: string }> {
+  return requestJson<{ message: string }>("/api/auth/logout", {
+    method: "POST",
+    auth: true,
+  });
+}
+
+export async function fetchCurrentUser(signal?: AbortSignal): Promise<User> {
+  return requestJson<User>("/api/auth/me", {
+    method: "GET",
+    auth: true,
+    signal,
+  });
+}
+
+// --- Projects ---
+
+export async function fetchProjects(
+  page = 1,
+  pageSize = 20,
+  signal?: AbortSignal,
+): Promise<PaginatedProjectsResponse> {
+  const params = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  });
+  return requestJson<PaginatedProjectsResponse>(
+    `/api/projects?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function fetchProject(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<Project> {
+  return requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    signal,
+  });
+}
+
+export async function createProject(payload: ProjectPayload): Promise<Project> {
+  return requestJson<Project>("/api/projects", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function updateProject(
+  projectId: string,
+  payload: Partial<ProjectPayload>,
+): Promise<Project> {
+  return requestJson<Project>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  return requestJson<void>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: "DELETE",
+  });
+}
+
+// --- Engineering Experiences ---
+
+export interface ExperienceFilterParams {
+  projectId?: string;
+  experienceType?: ExperienceType | "";
+  page?: number;
+  pageSize?: number;
+}
+
+export async function fetchExperiences(
+  filters: ExperienceFilterParams = {},
+  signal?: AbortSignal,
+): Promise<PaginatedExperiencesResponse> {
+  const params = new URLSearchParams({
+    page: String(filters.page ?? 1),
+    page_size: String(filters.pageSize ?? 20),
+  });
+  if (filters.projectId) {
+    params.set("project_id", filters.projectId);
+  }
+  if (filters.experienceType) {
+    params.set("experience_type", filters.experienceType);
+  }
+  return requestJson<PaginatedExperiencesResponse>(
+    `/api/experiences?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function fetchExperience(
+  experienceId: string,
+  signal?: AbortSignal,
+): Promise<Experience> {
+  return requestJson<Experience>(
+    `/api/experiences/${encodeURIComponent(experienceId)}`,
+    { signal },
+  );
+}
+
+export async function createExperience(
+  payload: ExperiencePayload,
+): Promise<Experience> {
+  return requestJson<Experience>("/api/experiences", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function updateExperience(
+  experienceId: string,
+  payload: Partial<ExperiencePayload>,
+): Promise<Experience> {
+  return requestJson<Experience>(
+    `/api/experiences/${encodeURIComponent(experienceId)}`,
+    {
+      method: "PATCH",
+      body: payload,
+    },
+  );
+}
+
+export async function deleteExperience(experienceId: string): Promise<void> {
+  return requestJson<void>(
+    `/api/experiences/${encodeURIComponent(experienceId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+// --- Search & Dashboard ---
+
+export interface SearchFilterParams {
+  query?: string;
+  experienceType?: ExperienceType | "";
+  projectId?: string;
+  technology?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export async function searchExperiences(
+  filters: SearchFilterParams,
+  signal?: AbortSignal,
+): Promise<SearchResponse> {
+  const params = new URLSearchParams({
+    page: String(filters.page ?? 1),
+    page_size: String(filters.pageSize ?? 20),
+  });
+  if (filters.query?.trim()) {
+    params.set("q", filters.query.trim());
+  }
+  if (filters.experienceType) {
+    params.set("experience_type", filters.experienceType);
+  }
+  if (filters.projectId) {
+    params.set("project_id", filters.projectId);
+  }
+  if (filters.technology?.trim()) {
+    params.set("technology", filters.technology.trim());
+  }
+  return requestJson<SearchResponse>(`/api/search?${params.toString()}`, {
+    signal,
+  });
+}
+
+export async function fetchDashboardStats(
+  signal?: AbortSignal,
+): Promise<DashboardStatsResponse> {
+  return requestJson<DashboardStatsResponse>("/api/dashboard", { signal });
 }

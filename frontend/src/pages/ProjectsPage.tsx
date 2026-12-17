@@ -1,28 +1,313 @@
-import { FolderGit2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowRight,
+  Calendar,
+  ExternalLink,
+  FolderGit2,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { Link } from "react-router-dom";
+import { ProjectFormModal } from "../components/projects/ProjectFormModal";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { PageHeader } from "../components/ui/PageHeader";
-import { PlaceholderPanel } from "../components/ui/PlaceholderPanel";
 import { StatusBadge } from "../components/ui/StatusBadge";
+import { useToast } from "../contexts/ToastContext";
+import {
+  createProject,
+  deleteProject,
+  fetchProjects,
+  updateProject,
+} from "../services/api";
+import type { Project, ProjectPayload } from "../types/api";
+
+const PAGE_SIZE = 12;
+
+function formatDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return date.toLocaleDateString();
+}
 
 export function ProjectsPage() {
+  const { showToast } = useToast();
+
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [deletingProject, setDeletingProject] = useState<Project | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const loadProjects = useCallback(async (targetPage: number) => {
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const response = await fetchProjects(targetPage, PAGE_SIZE);
+      setProjects(response.items);
+      setTotal(response.total);
+      setPage(response.page);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : "Failed to load projects.",
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadProjects(page);
+  }, [loadProjects, page]);
+
+  const handleSaveProject = async (payload: ProjectPayload) => {
+    if (editingProject) {
+      await updateProject(editingProject.id, payload);
+      showToast(`Project "${payload.name}" updated.`, "success");
+    } else {
+      await createProject(payload);
+      showToast(`Project "${payload.name}" created.`, "success");
+    }
+    setEditingProject(null);
+    await loadProjects(editingProject ? page : 1);
+  };
+
+  const handleDeleteProject = async () => {
+    if (!deletingProject) {
+      return;
+    }
+    setIsDeleting(true);
+    try {
+      await deleteProject(deletingProject.id);
+      showToast(`Deleted project "${deletingProject.name}".`, "success");
+      const nextPage =
+        projects.length === 1 && page > 1 ? page - 1 : page;
+      setDeletingProject(null);
+      await loadProjects(nextPage);
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Failed to delete project.",
+        "error",
+      );
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Projects"
-        description="Workspace registry for repositories, services, and isolated engineering memory scopes."
-        badge={<StatusBadge variant="neutral">Placeholder View</StatusBadge>}
+        description="Manage repositories, services, and isolated engineering memory scopes."
+        badge={
+          <StatusBadge variant="info">
+            {total} {total === 1 ? "project" : "projects"}
+          </StatusBadge>
+        }
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              setEditingProject(null);
+              setModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Project
+          </button>
+        }
       />
 
-      <PlaceholderPanel
-        icon={FolderGit2}
-        title="Project Management Pending Phase 2"
-        phaseLabel="Not Yet Implemented"
-        description="The SQLite projects table and relational schema are ready, including future repository and Hindsight memory bank identifiers. Interactive project creation and GitHub repository linking will be added in upcoming phases."
-        plannedCapabilities={[
-          "Create and archive engineering projects",
-          "Connect GitHub repositories and default branches",
-          "Map projects to dedicated Hindsight memory banks",
-          "Inspect project-level memory counts and verification status",
-        ]}
+      {errorMessage ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200"
+        >
+          {errorMessage}
+        </div>
+      ) : null}
+
+      {isLoading ? (
+        <div className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-8 text-sm text-zinc-400">
+          Loading projects...
+        </div>
+      ) : projects.length === 0 ? (
+        <section className="rounded-xl border border-dashed border-zinc-800 bg-[#10131a] p-10 text-center">
+          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900 text-indigo-400">
+            <FolderGit2 className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-base font-medium text-zinc-100">
+            No projects yet
+          </h2>
+          <p className="mx-auto mt-1.5 max-w-md text-sm text-zinc-400">
+            Create your first project to organize engineering implementations,
+            bugs, technical decisions, limitations, and verified solutions.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingProject(null);
+              setModalOpen(true);
+            }}
+            className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Create First Project
+          </button>
+        </section>
+      ) : (
+        <>
+          <div className="grid gap-4 md:grid-cols-2">
+            {projects.map((project) => (
+              <article
+                key={project.id}
+                className="flex flex-col justify-between rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 transition-colors hover:border-zinc-700/80"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <Link
+                        to={`/projects/${project.id}`}
+                        className="text-base font-semibold text-zinc-100 hover:text-indigo-300"
+                      >
+                        {project.name}
+                      </Link>
+                      <p className="mt-1 line-clamp-2 text-sm text-zinc-400">
+                        {project.description || "No description provided."}
+                      </p>
+                    </div>
+                    <StatusBadge variant="neutral">
+                      {project.experience_count}{" "}
+                      {project.experience_count === 1 ? "memory" : "memories"}
+                    </StatusBadge>
+                  </div>
+
+                  {project.technologies.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {project.technologies.map((tech) => (
+                        <span
+                          key={tech}
+                          className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-300"
+                        >
+                          {tech}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 pt-4">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500">
+                    <span className="inline-flex items-center gap-1">
+                      <Calendar className="h-3.5 w-3.5" />
+                      Updated {formatDate(project.updated_at)}
+                    </span>
+                    {project.repository_url ? (
+                      <a
+                        href={project.repository_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Repo
+                      </a>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProject(project);
+                        setModalOpen(true);
+                      }}
+                      className="rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
+                      aria-label={`Edit ${project.name}`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingProject(project)}
+                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20"
+                      aria-label={`Delete ${project.name}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                    <Link
+                      to={`/projects/${project.id}`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                    >
+                      Open
+                      <ArrowRight className="h-3 w-3" />
+                    </Link>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+
+          {totalPages > 1 ? (
+            <div className="flex items-center justify-between border-t border-zinc-800/80 pt-4 text-xs text-zinc-400">
+              <span>
+                Page {page} of {totalPages}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </>
+      )}
+
+      <ProjectFormModal
+        open={modalOpen}
+        initialProject={editingProject}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingProject(null);
+        }}
+        onSubmit={handleSaveProject}
+      />
+
+      <ConfirmDialog
+        open={deletingProject !== null}
+        title="Delete Project"
+        description={
+          deletingProject
+            ? `Delete "${deletingProject.name}" and its ${deletingProject.experience_count} engineering experience(s)? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete Project"
+        isSubmitting={isDeleting}
+        onConfirm={() => void handleDeleteProject()}
+        onCancel={() => setDeletingProject(null)}
       />
     </div>
   );

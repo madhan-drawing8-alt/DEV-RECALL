@@ -46,6 +46,7 @@ class EngineeringExperience(Base, TimestampMixin):
     )
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     problem_context: Mapped[str | None] = mapped_column(Text, nullable=True)
+    implementation_details: Mapped[str | None] = mapped_column(Text, nullable=True)
     resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
     verification_status: Mapped[str] = mapped_column(
         String(50),

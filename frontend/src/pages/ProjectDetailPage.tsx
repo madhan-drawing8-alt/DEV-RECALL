@@ -1,0 +1,477 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  BrainCircuit,
+  Calendar,
+  ExternalLink,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ExperienceDetailModal } from "../components/experiences/ExperienceDetailModal";
+import { ExperienceFormModal } from "../components/experiences/ExperienceFormModal";
+import { ProjectFormModal } from "../components/projects/ProjectFormModal";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
+import {
+  EXPERIENCE_TYPE_OPTIONS,
+  ExperienceTypeBadge,
+  VerificationStatusBadge,
+} from "../components/ui/ExperienceBadges";
+import { PageHeader } from "../components/ui/PageHeader";
+import { StatusBadge } from "../components/ui/StatusBadge";
+import { useToast } from "../contexts/ToastContext";
+import {
+  createExperience,
+  deleteExperience,
+  deleteProject,
+  fetchExperiences,
+  fetchProject,
+  updateExperience,
+  updateProject,
+} from "../services/api";
+import type {
+  Experience,
+  ExperiencePayload,
+  ExperienceType,
+  Project,
+  ProjectPayload,
+} from "../types/api";
+
+function formatDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return date.toLocaleDateString();
+}
+
+export function ProjectDetailPage() {
+  const { projectId } = useParams<{ projectId: string }>();
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+
+  const [project, setProject] = useState<Project | null>(null);
+  const [experiences, setExperiences] = useState<Experience[]>([]);
+  const [typeFilter, setTypeFilter] = useState<ExperienceType | "">("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [editProjectOpen, setEditProjectOpen] = useState(false);
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [isDeletingProject, setIsDeletingProject] = useState(false);
+
+  const [expModalOpen, setExpModalOpen] = useState(false);
+  const [editingExp, setEditingExp] = useState<Experience | null>(null);
+  const [viewingExp, setViewingExp] = useState<Experience | null>(null);
+  const [deletingExp, setDeletingExp] = useState<Experience | null>(null);
+  const [isDeletingExp, setIsDeletingExp] = useState(false);
+
+  const loadData = useCallback(async () => {
+    if (!projectId) {
+      return;
+    }
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const [proj, expResponse] = await Promise.all([
+        fetchProject(projectId),
+        fetchExperiences({
+          projectId,
+          experienceType: typeFilter,
+          pageSize: 50,
+        }),
+      ]);
+      setProject(proj);
+      setExperiences(expResponse.items);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : "Failed to load project.",
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [projectId, typeFilter]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleUpdateProject = async (payload: ProjectPayload) => {
+    if (!project) {
+      return;
+    }
+    const updated = await updateProject(project.id, payload);
+    setProject(updated);
+    showToast("Project updated.", "success");
+  };
+
+  const handleDeleteProject = async () => {
+    if (!project) {
+      return;
+    }
+    setIsDeletingProject(true);
+    try {
+      await deleteProject(project.id);
+      showToast(`Deleted project "${project.name}".`, "success");
+      navigate("/projects", { replace: true });
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Failed to delete project.",
+        "error",
+      );
+    } finally {
+      setIsDeletingProject(false);
+    }
+  };
+
+  const handleSaveExperience = async (payload: ExperiencePayload) => {
+    if (editingExp) {
+      await updateExperience(editingExp.id, payload);
+      showToast("Engineering experience updated.", "success");
+    } else {
+      await createExperience(payload);
+      showToast("Engineering experience recorded.", "success");
+    }
+    setEditingExp(null);
+    await loadData();
+  };
+
+  const handleDeleteExperience = async () => {
+    if (!deletingExp) {
+      return;
+    }
+    setIsDeletingExp(true);
+    try {
+      await deleteExperience(deletingExp.id);
+      showToast("Engineering experience deleted.", "success");
+      setDeletingExp(null);
+      await loadData();
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Failed to delete experience.",
+        "error",
+      );
+    } finally {
+      setIsDeletingExp(false);
+    }
+  };
+
+  if (isLoading && !project) {
+    return (
+      <div className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-8 text-sm text-zinc-400">
+        Loading project details...
+      </div>
+    );
+  }
+
+  if (errorMessage && !project) {
+    return (
+      <div className="space-y-4">
+        <Link
+          to="/projects"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-200"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Projects
+        </Link>
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-6 text-sm text-rose-200"
+        >
+          {errorMessage}
+        </div>
+      </div>
+    );
+  }
+
+  if (!project) {
+    return null;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <Link
+          to="/projects"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-200"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Projects
+        </Link>
+      </div>
+
+      <PageHeader
+        title={project.name}
+        description={
+          project.description || "No project description provided."
+        }
+        badge={
+          <StatusBadge variant="info">
+            {project.experience_count}{" "}
+            {project.experience_count === 1 ? "experience" : "experiences"}
+          </StatusBadge>
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEditProjectOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeleteProjectOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingExp(null);
+                setExpModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Experience
+            </button>
+          </div>
+        }
+      />
+
+      <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            {project.technologies.length > 0 ? (
+              project.technologies.map((tech) => (
+                <span
+                  key={tech}
+                  className="rounded-md border border-zinc-700/80 bg-zinc-900 px-2.5 py-0.5 font-mono text-xs text-zinc-300"
+                >
+                  {tech}
+                </span>
+              ))
+            ) : (
+              <span className="text-xs text-zinc-500">
+                No technologies listed
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-400">
+            {project.repository_url ? (
+              <a
+                href={project.repository_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 font-mono text-indigo-400 hover:text-indigo-300"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Repository
+              </a>
+            ) : null}
+            <span className="inline-flex items-center gap-1.5">
+              <Calendar className="h-3.5 w-3.5 text-zinc-500" />
+              Created {formatDate(project.created_at)}
+            </span>
+            <span>Updated {formatDate(project.updated_at)}</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
+            <BrainCircuit className="h-4 w-4 text-indigo-400" />
+            <h2 className="text-sm font-semibold text-zinc-100">
+              Project Engineering Experiences
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="project-exp-type" className="text-xs text-zinc-400">
+              Filter by type:
+            </label>
+            <select
+              id="project-exp-type"
+              value={typeFilter}
+              onChange={(e) =>
+                setTypeFilter(e.target.value as ExperienceType | "")
+              }
+              className="rounded-lg border border-zinc-800 bg-[#10131a] px-3 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="">All Types</option>
+              {EXPERIENCE_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {isLoading ? (
+          <div className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6 text-sm text-zinc-400">
+            Loading experiences...
+          </div>
+        ) : experiences.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-zinc-800 bg-[#10131a] p-8 text-center">
+            <p className="text-sm font-medium text-zinc-200">
+              {typeFilter
+                ? "No experiences match this type filter."
+                : "No engineering experiences recorded for this project yet."}
+            </p>
+            <p className="mt-1 text-xs text-zinc-400">
+              Document bugs, technical decisions, implementations, limitations, or
+              verified solutions.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingExp(null);
+                setExpModalOpen(true);
+              }}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add First Experience
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {experiences.map((exp) => (
+              <article
+                key={exp.id}
+                className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 transition-colors hover:border-zinc-700/80"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ExperienceTypeBadge type={exp.experience_type} />
+                      <VerificationStatusBadge
+                        status={exp.verification_status}
+                      />
+                      <span className="text-xs text-zinc-500">
+                        Updated {formatDate(exp.updated_at)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewingExp(exp)}
+                      className="text-left text-base font-medium text-zinc-100 hover:text-indigo-300"
+                    >
+                      {exp.title}
+                    </button>
+                    <p className="line-clamp-2 text-sm text-zinc-400">
+                      {exp.description}
+                    </p>
+                    {exp.technologies.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {exp.technologies.map((tech) => (
+                          <span
+                            key={tech}
+                            className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-300"
+                          >
+                            {tech}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setViewingExp(exp)}
+                      className="rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                    >
+                      View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingExp(exp);
+                        setExpModalOpen(true);
+                      }}
+                      className="rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
+                      aria-label={`Edit ${exp.title}`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingExp(exp)}
+                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20"
+                      aria-label={`Delete ${exp.title}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <ProjectFormModal
+        open={editProjectOpen}
+        initialProject={project}
+        onClose={() => setEditProjectOpen(false)}
+        onSubmit={handleUpdateProject}
+      />
+
+      <ConfirmDialog
+        open={deleteProjectOpen}
+        title="Delete Project"
+        description={`Delete "${project.name}" and all ${project.experience_count} associated engineering experience(s)? This action cannot be undone.`}
+        confirmLabel="Delete Project"
+        isSubmitting={isDeletingProject}
+        onConfirm={() => void handleDeleteProject()}
+        onCancel={() => setDeleteProjectOpen(false)}
+      />
+
+      <ExperienceFormModal
+        open={expModalOpen}
+        projects={[project]}
+        defaultProjectId={project.id}
+        initialExperience={editingExp}
+        onClose={() => {
+          setExpModalOpen(false);
+          setEditingExp(null);
+        }}
+        onSubmit={handleSaveExperience}
+      />
+
+      <ExperienceDetailModal
+        experience={viewingExp}
+        onClose={() => setViewingExp(null)}
+        onEdit={(exp) => {
+          setEditingExp(exp);
+          setExpModalOpen(true);
+        }}
+        onDelete={(exp) => setDeletingExp(exp)}
+      />
+
+      <ConfirmDialog
+        open={deletingExp !== null}
+        title="Delete Engineering Experience"
+        description={
+          deletingExp
+            ? `Delete "${deletingExp.title}"? This action cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete Experience"
+        isSubmitting={isDeletingExp}
+        onConfirm={() => void handleDeleteExperience()}
+        onCancel={() => setDeletingExp(null)}
+      />
+    </div>
+  );
+}

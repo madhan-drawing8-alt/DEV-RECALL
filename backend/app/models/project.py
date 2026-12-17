@@ -34,6 +34,7 @@ class Project(Base, TimestampMixin):
     repository_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     default_branch: Mapped[str | None] = mapped_column(String(100), nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="active", nullable=False)
+    technologies: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
     # Extensibility fields for future Hindsight memory bank mapping.
     hindsight_bank_id: Mapped[str | None] = mapped_column(

@@ -1,0 +1,73 @@
+"""Shared query and serialization helpers for API routes."""
+
+from fastapi import status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import AppError
+from app.models.experience import EngineeringExperience
+from app.models.project import Project
+from app.schemas.experience import ExperienceResponse
+from app.schemas.project import ProjectResponse
+
+
+def get_owned_project_or_404(
+    db: Session,
+    project_id: str,
+    owner_id: str,
+) -> Project:
+    """Fetch a project owned by owner_id, or raise 404 to prevent ID enumeration."""
+    project = db.scalar(
+        select(Project).where(
+            Project.id == project_id,
+            Project.owner_id == owner_id,
+        )
+    )
+    if project is None:
+        raise AppError(
+            message="Project not found.",
+            code="project_not_found",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    return project
+
+
+def serialize_project(project: Project, experience_count: int = 0) -> ProjectResponse:
+    """Convert a Project ORM row to a ProjectResponse."""
+    return ProjectResponse(
+        id=project.id,
+        name=project.name,
+        slug=project.slug,
+        description=project.description,
+        technologies=list(project.technologies or []),
+        repository_url=project.repository_url,
+        status=project.status,
+        owner_id=project.owner_id,
+        experience_count=experience_count,
+        created_at=project.created_at,
+        updated_at=project.updated_at,
+    )
+
+
+def serialize_experience(
+    experience: EngineeringExperience,
+    project_name: str,
+) -> ExperienceResponse:
+    """Convert an EngineeringExperience ORM row to an ExperienceResponse."""
+    return ExperienceResponse(
+        id=experience.id,
+        project_id=experience.project_id,
+        project_name=project_name,
+        author_id=experience.author_id,
+        title=experience.title,
+        experience_type=experience.category,  # type: ignore[arg-type]
+        description=experience.summary,
+        problem_context=experience.problem_context,
+        implementation_details=experience.implementation_details,
+        technologies=list(experience.tags or []),
+        verification_status=experience.verification_status,  # type: ignore[arg-type]
+        resolution=experience.resolution,
+        source_ref=experience.source_ref,
+        created_at=experience.created_at,
+        updated_at=experience.updated_at,
+    )

@@ -1,59 +1,116 @@
-import { Settings } from "lucide-react";
+import { LogOut, Settings as SettingsIcon, User as UserIcon } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { PageHeader } from "../components/ui/PageHeader";
 import { PlaceholderPanel } from "../components/ui/PlaceholderPanel";
 import { StatusBadge } from "../components/ui/StatusBadge";
+import { useAuth } from "../contexts/AuthContext";
+import { useToast } from "../contexts/ToastContext";
 import { API_BASE_URL } from "../services/api";
 
-const RUNTIME_CONFIG = [
-  { label: "Interface Theme", value: "Dark (Default)" },
-  { label: "Backend API Base URL", value: API_BASE_URL },
-  { label: "Authentication", value: "Disabled (Phase 1)" },
-  { label: "Hindsight Integration", value: "Not Configured" },
-  { label: "LLM Provider", value: "Not Configured" },
-  { label: "GitHub Integration", value: "Not Configured" },
-];
-
 export function SettingsPage() {
+  const { user, logout } = useAuth();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+
+  const handleLogout = async () => {
+    await logout();
+    showToast("Signed out.", "success");
+    navigate("/login", { replace: true });
+  };
+
+  const runtimeConfig = [
+    { label: "Interface Theme", value: "Dark (Default)" },
+    { label: "Backend API Base URL", value: API_BASE_URL },
+    { label: "Authentication", value: "Enabled (Bearer JWT + SQLite Sessions)" },
+    { label: "Hindsight Integration", value: "Not Configured (Later Phase)" },
+    { label: "LLM Provider", value: "Not Configured (Later Phase)" },
+    { label: "GitHub Repository Indexing", value: "Not Configured (Later Phase)" },
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Runtime configuration summary and future integration settings."
-        badge={<StatusBadge variant="neutral">Read-Only in Phase 1</StatusBadge>}
+        description="Authenticated account details, client runtime configuration, and upcoming integration scope."
+        badge={<StatusBadge variant="info">Phase 2 Active</StatusBadge>}
       />
+
+      {user ? (
+        <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6">
+          <div className="flex flex-col gap-4 border-b border-zinc-800/80 pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2.5">
+              <UserIcon className="h-4 w-4 text-indigo-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">
+                Authenticated Developer Account
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1.5 self-start rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 sm:self-auto"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          </div>
+
+          <dl className="mt-4 divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/70 bg-zinc-950/60">
+            <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <dt className="text-xs font-medium text-zinc-400">Full Name</dt>
+              <dd className="text-xs text-zinc-200">{user.full_name || "—"}</dd>
+            </div>
+            <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <dt className="text-xs font-medium text-zinc-400">Username</dt>
+              <dd className="font-mono text-xs text-zinc-200">
+                @{user.username}
+              </dd>
+            </div>
+            <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <dt className="text-xs font-medium text-zinc-400">Email</dt>
+              <dd className="font-mono text-xs text-zinc-200">{user.email}</dd>
+            </div>
+            <div className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <dt className="text-xs font-medium text-zinc-400">Role</dt>
+              <dd className="font-mono text-xs text-zinc-200">{user.role}</dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
 
       <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6">
         <h2 className="text-sm font-semibold text-zinc-100">
           Client Runtime Configuration
         </h2>
         <p className="mt-1 text-xs text-zinc-400">
-          Public frontend environment configuration. Secrets and API keys are
-          never stored or exposed in browser code.
+          Public frontend environment configuration. Authentication secrets and
+          signing keys remain strictly on the backend.
         </p>
 
         <dl className="mt-4 divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/70 bg-zinc-950/60">
-          {RUNTIME_CONFIG.map((row) => (
+          {runtimeConfig.map((row) => (
             <div
               key={row.label}
               className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
             >
               <dt className="text-xs font-medium text-zinc-400">{row.label}</dt>
-              <dd className="break-all font-mono text-xs text-zinc-200">{row.value}</dd>
+              <dd className="break-all font-mono text-xs text-zinc-200">
+                {row.value}
+              </dd>
             </div>
           ))}
         </dl>
       </section>
 
       <PlaceholderPanel
-        icon={Settings}
-        title="Workspace & Integration Controls Pending"
-        phaseLabel="Not Yet Implemented"
-        description="Configuration forms for authentication, Hindsight endpoints, LLM providers, and GitHub webhooks will be enabled in subsequent phases."
+        icon={SettingsIcon}
+        title="External Integrations Pending Later Phases"
+        phaseLabel="Coming Later"
+        description="Hindsight memory engine synchronization, LLM provider configuration, and automated GitHub repository indexing are intentionally excluded from Phase 2."
         plannedCapabilities={[
-          "Team authentication and user profile settings",
-          "Hindsight service endpoint and memory bank defaults",
-          "GitHub App / repository webhook configuration",
-          "Database retention and export controls",
+          "Hindsight memory bank & semantic retrieval setup",
+          "LLM synthesis & engineering assistant configuration",
+          "GitHub App / repository indexing & PR provenance",
+          "Team workspace sharing and cross-member permissions",
         ]}
       />
     </div>

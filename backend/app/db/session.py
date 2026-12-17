@@ -45,10 +45,12 @@ SessionLocal = sessionmaker(
 
 
 def init_db() -> None:
-    """Import ORM models and create database tables if they do not exist."""
+    """Import ORM models, create missing tables, and run safe migrations."""
     import app.models  # noqa: F401
+    from app.db.migrations import run_migrations
 
     Base.metadata.create_all(bind=engine)
+    run_migrations(engine)
 
 
 def get_db() -> Generator[Session, None, None]:
