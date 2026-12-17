@@ -3,7 +3,9 @@
 from fastapi import Request
 
 from app.core.config import get_settings
+from app.services.agent import AgentService
 from app.services.hindsight import HindsightService
+from app.services.llm import LLMProvider, OpenAICompatibleLLMProvider
 
 
 def get_hindsight_service(request: Request) -> HindsightService:
@@ -13,3 +15,20 @@ def get_hindsight_service(request: Request) -> HindsightService:
         service = HindsightService(settings=get_settings())
         request.app.state.hindsight_service = service
     return service
+
+
+def get_llm_provider(request: Request) -> LLMProvider:
+    """Return the application-scoped LLMProvider instance."""
+    provider = getattr(request.app.state, "llm_provider", None)
+    if provider is None:
+        provider = OpenAICompatibleLLMProvider(settings=get_settings())
+        request.app.state.llm_provider = provider
+    return provider
+
+
+def get_agent_service(request: Request) -> AgentService:
+    """Build or return an AgentService wired to the app's Hindsight & LLM services."""
+    return AgentService(
+        hindsight_service=get_hindsight_service(request),
+        llm_provider=get_llm_provider(request),
+    )

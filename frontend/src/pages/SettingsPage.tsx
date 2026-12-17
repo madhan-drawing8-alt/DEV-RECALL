@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { LogOut, Settings as SettingsIcon, User as UserIcon } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "../components/ui/PageHeader";
@@ -6,7 +7,8 @@ import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import type { BackendHealthState } from "../hooks/useBackendHealth";
-import { API_BASE_URL } from "../services/api";
+import { API_BASE_URL, fetchAgentStatus } from "../services/api";
+import type { AgentStatusResponse } from "../types/api";
 
 interface SettingsPageProps {
   backend: BackendHealthState;
@@ -34,10 +36,66 @@ function formatHindsightStatus(backend: BackendHealthState): string {
   }
 }
 
+function formatLlmStatus(
+  backend: BackendHealthState,
+  agentStatus: AgentStatusResponse | null,
+  isLoading: boolean,
+  hasError: boolean,
+): string {
+  if (backend.connectionState === "offline") {
+    return "Backend Offline (Status Unknown)";
+  }
+  if (isLoading && !agentStatus) {
+    return "Checking...";
+  }
+  if (hasError || !agentStatus) {
+    return "Status Unavailable";
+  }
+
+  switch (agentStatus.llm_status) {
+    case "ready":
+      return `Ready (${agentStatus.llm_provider} · ${agentStatus.llm_model})`;
+    case "unconfigured":
+      return `Unconfigured (Missing: ${
+        agentStatus.missing_config.join(", ") || "LLM_API_KEY"
+      })`;
+    case "disabled":
+      return "Disabled (Set LLM_ENABLED=true in backend/.env)";
+  }
+}
+
 export function SettingsPage({ backend }: SettingsPageProps) {
   const { user, logout } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+
+  const [agentStatus, setAgentStatus] = useState<AgentStatusResponse | null>(
+    null,
+  );
+  const [isLoadingAgentStatus, setIsLoadingAgentStatus] = useState(true);
+  const [agentStatusError, setAgentStatusError] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setIsLoadingAgentStatus(true);
+    setAgentStatusError(false);
+
+    fetchAgentStatus(controller.signal)
+      .then((resp) => {
+        setAgentStatus(resp);
+      })
+      .catch((error: unknown) => {
+        if ((error as Error).name === "AbortError") {
+          return;
+        }
+        setAgentStatusError(true);
+      })
+      .finally(() => {
+        setIsLoadingAgentStatus(false);
+      });
+
+    return () => controller.abort();
+  }, [backend.lastCheckedAt]);
 
   const handleLogout = async () => {
     await logout();
@@ -50,7 +108,15 @@ export function SettingsPage({ backend }: SettingsPageProps) {
     { label: "Backend API Base URL", value: API_BASE_URL },
     { label: "Authentication", value: "Enabled (Bearer JWT + SQLite Sessions)" },
     { label: "Hindsight Memory", value: formatHindsightStatus(backend) },
-    { label: "LLM Provider", value: "Not Configured (Later Phase)" },
+    {
+      label: "LLM Provider (AI Agent)",
+      value: formatLlmStatus(
+        backend,
+        agentStatus,
+        isLoadingAgentStatus,
+        agentStatusError,
+      ),
+    },
     { label: "GitHub Repository Indexing", value: "Not Configured (Later Phase)" },
   ];
 
@@ -58,8 +124,8 @@ export function SettingsPage({ backend }: SettingsPageProps) {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Authenticated account details, live backend/Hindsight runtime status, and upcoming integration scope."
-        badge={<StatusBadge variant="info">Phase 3 Active</StatusBadge>}
+        description="Authenticated account details, live backend, Hindsight, and LLM runtime status, and upcoming integration scope."
+        badge={<StatusBadge variant="info">Phase 4 Active</StatusBadge>}
       />
 
       {user ? (
@@ -109,8 +175,9 @@ export function SettingsPage({ backend }: SettingsPageProps) {
           Client Runtime Configuration
         </h2>
         <p className="mt-1 text-xs text-zinc-400">
-          Public frontend environment configuration. Authentication secrets and
-          signing keys remain strictly on the backend.
+          Public frontend configuration and live backend runtime readiness.
+          Authentication secrets, Hindsight keys, and LLM API keys remain
+          strictly on the backend.
         </p>
 
         <dl className="mt-4 divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/70 bg-zinc-950/60">
@@ -132,9 +199,8 @@ export function SettingsPage({ backend }: SettingsPageProps) {
         icon={SettingsIcon}
         title="External Integrations Pending Later Phases"
         phaseLabel="Coming Later"
-        description="LLM synthesis and automated GitHub repository indexing are intentionally deferred to later phases. Hindsight Cloud runtime credentials remain managed solely in backend environment configuration."
+        description="Automated GitHub repository indexing and multi-member team workspaces are deferred to later phases. Hindsight Cloud memory and the AI Engineering Agent LLM provider are active and managed solely in backend environment configuration."
         plannedCapabilities={[
-          "LLM synthesis & engineering assistant configuration",
           "GitHub App / repository indexing & PR provenance",
           "Team workspace sharing and cross-member permissions",
         ]}

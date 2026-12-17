@@ -203,3 +203,100 @@ export interface DashboardStatsResponse {
   recent_experiences: RecentExperienceSummary[];
   recent_projects: Project[];
 }
+
+export type RecommendedAction = "REUSE" | "ADAPT" | "CREATE";
+export type ConfidenceLevel = "high" | "medium" | "low" | "none";
+export type AgentOutcomeStatus =
+  | "pending"
+  | "accepted"
+  | "modified"
+  | "rejected"
+  | "successfully_tested";
+export type RecordedOutcomeStatus =
+  | "accepted"
+  | "modified"
+  | "rejected"
+  | "successfully_tested";
+
+export interface AgentStatusResponse {
+  llm_enabled: boolean;
+  llm_configured: boolean;
+  llm_provider: string;
+  llm_model: string;
+  llm_status: "ready" | "unconfigured" | "disabled";
+  missing_config: string[];
+  hindsight_status: HindsightConnectionStatus;
+  hindsight_version: string | null;
+}
+
+export interface AgentAnalyzePayload {
+  problem_statement: string;
+  problem_context?: string | null;
+  project_id?: string | null;
+  technologies: string[];
+  recall_budget?: RecallBudget | null;
+  recall_limit?: number;
+}
+
+export interface ProblemUnderstanding {
+  summary: string;
+  core_goal: string;
+  key_constraints: string[];
+  search_query_used: string;
+}
+
+export interface AgentEvidenceItem {
+  experience_id: string;
+  experience_title: string;
+  project_name: string;
+  experience_type: string;
+  verification_status: string;
+  relevance: "direct_match" | "partial_match" | "cautionary";
+  rationale: string;
+}
+
+export interface AgentRunResponse {
+  id: string;
+  project_id: string | null;
+  project_name: string | null;
+  problem_statement: string;
+  problem_context: string | null;
+  technologies: string[];
+  problem_understanding: ProblemUnderstanding;
+  recalled_experiences: RecalledExperienceItem[];
+  no_relevant_memories: boolean;
+  recall_status: "ok" | "disabled" | "unavailable";
+  recall_error: string | null;
+  recommended_action: RecommendedAction;
+  recommendation: string;
+  reasoning: string;
+  risks_and_limitations: string[];
+  evidence: AgentEvidenceItem[];
+  confidence: ConfidenceLevel;
+  confidence_reason: string;
+  llm_provider: string;
+  llm_model: string;
+  outcome_status: AgentOutcomeStatus;
+  outcome_notes: string | null;
+  outcome_recorded_at: string | null;
+  outcome_experience_id: string | null;
+  outcome_experience: Experience | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaginatedAgentRunsResponse {
+  items: AgentRunResponse[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface AgentOutcomePayload {
+  outcome_status: RecordedOutcomeStatus;
+  outcome_notes?: string | null;
+  save_to_memory: boolean;
+  project_id?: string | null;
+  target_experience_id?: string | null;
+  experience_title?: string | null;
+}

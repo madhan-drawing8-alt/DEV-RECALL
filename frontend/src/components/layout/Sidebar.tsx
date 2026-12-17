@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import {
+  Bot,
   BrainCircuit,
   FolderGit2,
   LayoutDashboard,
@@ -29,6 +30,7 @@ const NAV_ITEMS = [
     end: false,
   },
   { to: "/search", label: "Search", icon: Search, end: false },
+  { to: "/agent", label: "AI Agent", icon: Bot, end: false },
   { to: "/settings", label: "Settings", icon: Settings, end: false },
 ];
 
@@ -186,7 +188,7 @@ export function Sidebar({ connectionState, isOpen, onClose }: SidebarProps) {
                 {status.label}
               </span>
             </div>
-            <span className="font-mono text-[11px] text-zinc-500">Phase 2</span>
+            <span className="font-mono text-[11px] text-zinc-500">Phase 4</span>
           </div>
         </div>
       </aside>

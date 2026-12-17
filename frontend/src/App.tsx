@@ -4,6 +4,7 @@ import { AppLayout } from "./components/layout/AppLayout";
 import { AuthProvider } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { useBackendHealth } from "./hooks/useBackendHealth";
+import { AgentPage } from "./pages/AgentPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MemoriesPage } from "./pages/MemoriesPage";
@@ -67,6 +68,16 @@ function AppRoutes() {
           <ProtectedRoute>
             <AppLayout connectionState={backend.connectionState}>
               <SearchPage />
+            </AppLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/agent"
+        element={
+          <ProtectedRoute>
+            <AppLayout connectionState={backend.connectionState}>
+              <AgentPage />
             </AppLayout>
           </ProtectedRoute>
         }

@@ -26,6 +26,22 @@ def _add_column_if_missing(
         )
 
 
+def _create_index_if_table_exists(
+    conn: Connection,
+    table_name: str,
+    index_name: str,
+    column_name: str,
+) -> None:
+    inspector = inspect(conn)
+    if inspector.has_table(table_name):
+        conn.execute(
+            text(
+                f"CREATE INDEX IF NOT EXISTS {index_name} "
+                f"ON {table_name} ({column_name})"
+            )
+        )
+
+
 def run_migrations(engine: Engine) -> None:
     """Apply incremental schema migrations safely without dropping existing data."""
     migrations = [
@@ -82,6 +98,17 @@ def run_migrations(engine: Engine) -> None:
                     "ix_engineering_experiences_hindsight_sync_status "
                     "ON engineering_experiences (hindsight_sync_status)"
                 )
+            ),
+        ),
+        (
+            "0008_ensure_agent_runs_indexes",
+            lambda conn: (
+                _create_index_if_table_exists(
+                    conn, "agent_runs", "ix_agent_runs_owner_id", "owner_id"
+                ),
+                _create_index_if_table_exists(
+                    conn, "agent_runs", "ix_agent_runs_outcome_status", "outcome_status"
+                ),
             ),
         ),
     ]

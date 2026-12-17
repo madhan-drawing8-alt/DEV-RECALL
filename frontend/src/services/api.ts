@@ -1,4 +1,9 @@
 import type {
+  AgentAnalyzePayload,
+  AgentOutcomePayload,
+  AgentOutcomeStatus,
+  AgentRunResponse,
+  AgentStatusResponse,
   AuthTokenResponse,
   BatchSyncResponse,
   DashboardStatsResponse,
@@ -7,6 +12,7 @@ import type {
   ExperienceType,
   HealthResponse,
   LoginPayload,
+  PaginatedAgentRunsResponse,
   PaginatedExperiencesResponse,
   PaginatedProjectsResponse,
   Project,
@@ -456,4 +462,71 @@ export async function fetchDashboardStats(
   signal?: AbortSignal,
 ): Promise<DashboardStatsResponse> {
   return requestJson<DashboardStatsResponse>("/api/dashboard", { signal });
+}
+
+// --- AI Engineering Agent ---
+
+export async function fetchAgentStatus(
+  signal?: AbortSignal,
+): Promise<AgentStatusResponse> {
+  return requestJson<AgentStatusResponse>("/api/agent/status", { signal });
+}
+
+export async function analyzeEngineeringProblem(
+  payload: AgentAnalyzePayload,
+): Promise<AgentRunResponse> {
+  return requestJson<AgentRunResponse>("/api/agent/analyze", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export interface AgentRunsFilterParams {
+  projectId?: string;
+  outcomeStatus?: AgentOutcomeStatus | "";
+  page?: number;
+  pageSize?: number;
+}
+
+export async function fetchAgentRuns(
+  filters: AgentRunsFilterParams = {},
+  signal?: AbortSignal,
+): Promise<PaginatedAgentRunsResponse> {
+  const params = new URLSearchParams({
+    page: String(filters.page ?? 1),
+    page_size: String(filters.pageSize ?? 15),
+  });
+  if (filters.projectId) {
+    params.set("project_id", filters.projectId);
+  }
+  if (filters.outcomeStatus) {
+    params.set("outcome_status", filters.outcomeStatus);
+  }
+  return requestJson<PaginatedAgentRunsResponse>(
+    `/api/agent/runs?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function fetchAgentRun(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<AgentRunResponse> {
+  return requestJson<AgentRunResponse>(
+    `/api/agent/runs/${encodeURIComponent(runId)}`,
+    { signal },
+  );
+}
+
+export async function recordAgentOutcome(
+  runId: string,
+  payload: AgentOutcomePayload,
+): Promise<AgentRunResponse> {
+  return requestJson<AgentRunResponse>(
+    `/api/agent/runs/${encodeURIComponent(runId)}/outcome`,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
 }
