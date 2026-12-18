@@ -6,6 +6,10 @@ import type {
   AgentStatusResponse,
   AuthTokenResponse,
   BatchSyncResponse,
+  CodeIndexStatusResponse,
+  CodeIndexSyncRequest,
+  CodeIndexSyncResponse,
+  CodeSearchResponse,
   DashboardStatsResponse,
   Experience,
   ExperiencePayload,
@@ -19,6 +23,7 @@ import type {
   GitHubStatusResponse,
   GitHubTreeResponse,
   HealthResponse,
+  IndexedFilesResponse,
   LoginPayload,
   PaginatedAgentRunsResponse,
   PaginatedExperiencesResponse,
@@ -668,6 +673,72 @@ export async function fetchProjectGitHubFile(
   }
   return requestJson<GitHubFileResponse>(
     `/api/projects/${encodeURIComponent(projectId)}/github/file?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function fetchProjectCodeIndexStatus(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<CodeIndexStatusResponse> {
+  return requestJson<CodeIndexStatusResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/code-index/status`,
+    { signal },
+  );
+}
+
+export async function syncProjectCodeIndex(
+  projectId: string,
+  payload: CodeIndexSyncRequest = {},
+  signal?: AbortSignal,
+): Promise<CodeIndexSyncResponse> {
+  return requestJson<CodeIndexSyncResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/code-index/sync`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export async function fetchProjectIndexedFiles(
+  projectId: string,
+  page = 1,
+  pageSize = 50,
+  signal?: AbortSignal,
+): Promise<IndexedFilesResponse> {
+  const params = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  });
+  return requestJson<IndexedFilesResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/code-index/files?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function searchIndexedCode(
+  options: {
+    q: string;
+    projectId?: string;
+    language?: string;
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<CodeSearchResponse> {
+  const params = new URLSearchParams({
+    q: options.q.trim(),
+    limit: String(options.limit ?? 20),
+  });
+  if (options.projectId) {
+    params.set("project_id", options.projectId);
+  }
+  if (options.language?.trim()) {
+    params.set("language", options.language.trim());
+  }
+  return requestJson<CodeSearchResponse>(
+    `/api/code-search?${params.toString()}`,
     { signal },
   );
 }

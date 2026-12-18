@@ -385,8 +385,12 @@ export interface ProjectGitHubLink {
   is_private: boolean;
   permissions: Record<string, boolean>;
   index_status: string;
+  indexed_branch?: string | null;
   last_indexed_sha: string | null;
   last_indexed_at: string | null;
+  indexed_files_count?: number;
+  indexed_chunks_count?: number;
+  skipped_files_count?: number;
   last_error: string | null;
   created_at: string;
   updated_at: string;
@@ -437,4 +441,85 @@ export interface GitHubFileResponse {
   content: string | null;
   line_count: number;
   html_url: string | null;
+}
+
+export interface CodeIndexStatusResponse {
+  project_id: string;
+  repository_full_name: string;
+  default_branch: string | null;
+  index_status: string;
+  indexed_branch: string | null;
+  last_indexed_sha: string | null;
+  last_indexed_at: string | null;
+  indexed_files_count: number;
+  indexed_chunks_count: number;
+  skipped_files_count: number;
+  last_error: string | null;
+}
+
+export interface CodeIndexSyncRequest {
+  full_reindex?: boolean;
+  ref?: string | null;
+}
+
+export interface CodeIndexSyncResponse {
+  project_id: string;
+  repository_full_name: string;
+  branch: string;
+  commit_sha: string | null;
+  full_reindex: boolean;
+  status: string;
+  files_scanned: number;
+  files_indexed: number;
+  files_unchanged: number;
+  files_skipped: number;
+  files_deleted: number;
+  chunks_created: number;
+  total_indexed_files: number;
+  total_indexed_chunks: number;
+  truncated: boolean;
+  last_error: string | null;
+}
+
+export interface IndexedFileItem {
+  id: string;
+  file_path: string;
+  blob_sha: string;
+  branch: string;
+  commit_sha: string | null;
+  language: string | null;
+  size_bytes: number;
+  line_count: number;
+  chunk_count: number;
+  updated_at: string;
+}
+
+export interface IndexedFilesResponse {
+  items: IndexedFileItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface CodeSearchHit {
+  chunk_id: string;
+  project_id: string;
+  project_name: string;
+  repository_full_name: string;
+  branch: string;
+  commit_sha: string | null;
+  file_path: string;
+  symbol_name: string | null;
+  chunk_type: string;
+  language: string | null;
+  start_line: number;
+  end_line: number;
+  content: string;
+  score: number;
+}
+
+export interface CodeSearchResponse {
+  query: string;
+  total: number;
+  items: CodeSearchHit[];
 }

@@ -160,6 +160,84 @@ def run_migrations(engine: Engine) -> None:
                 else None
             ),
         ),
+        (
+            "0012_add_github_repo_link_index_counts",
+            lambda conn: (
+                (
+                    _add_column_if_missing(
+                        conn, "github_repository_links", "indexed_branch", "VARCHAR(120)"
+                    ),
+                    _add_column_if_missing(
+                        conn,
+                        "github_repository_links",
+                        "indexed_files_count",
+                        "INTEGER NOT NULL DEFAULT 0",
+                    ),
+                    _add_column_if_missing(
+                        conn,
+                        "github_repository_links",
+                        "indexed_chunks_count",
+                        "INTEGER NOT NULL DEFAULT 0",
+                    ),
+                    _add_column_if_missing(
+                        conn,
+                        "github_repository_links",
+                        "skipped_files_count",
+                        "INTEGER NOT NULL DEFAULT 0",
+                    ),
+                )
+                if inspect(conn).has_table("github_repository_links")
+                else None
+            ),
+        ),
+        (
+            "0013_ensure_code_index_indexes",
+            lambda conn: (
+                _create_index_if_table_exists(
+                    conn,
+                    "indexed_repository_files",
+                    "ix_indexed_repo_files_link_id",
+                    "repository_link_id",
+                ),
+                _create_index_if_table_exists(
+                    conn,
+                    "indexed_repository_files",
+                    "ix_indexed_repo_files_owner_project",
+                    "owner_id, project_id",
+                ),
+                _create_index_if_table_exists(
+                    conn,
+                    "indexed_code_chunks",
+                    "ix_indexed_code_chunks_owner_project",
+                    "owner_id, project_id",
+                ),
+                _create_index_if_table_exists(
+                    conn,
+                    "indexed_code_chunks",
+                    "ix_indexed_code_chunks_language",
+                    "language",
+                ),
+            ),
+        ),
+        (
+            "0014_create_code_chunks_fts_table",
+            lambda conn: conn.execute(
+                text(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS code_chunks_fts USING fts5(
+                        chunk_id UNINDEXED,
+                        owner_id UNINDEXED,
+                        project_id UNINDEXED,
+                        file_path,
+                        symbol_name,
+                        language,
+                        content,
+                        tokenize='porter unicode61'
+                    )
+                    """
+                )
+            ),
+        ),
     ]
 
     with engine.begin() as conn:

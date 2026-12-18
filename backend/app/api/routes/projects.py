@@ -4,7 +4,7 @@ import re
 import uuid
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_hindsight_service
@@ -279,6 +279,10 @@ async def delete_project(
     """Delete a project from SQLite first, then clean up its Hindsight bank."""
     project = get_owned_project_or_404(db, project_id, current_user.id)
     bank_id = project.hindsight_bank_id
+    db.execute(
+        text("DELETE FROM code_chunks_fts WHERE project_id = :project_id"),
+        {"project_id": project_id},
+    )
     db.delete(project)
     db.commit()
 

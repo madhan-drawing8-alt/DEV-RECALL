@@ -98,8 +98,12 @@ class ProjectGitHubLinkResponse(BaseModel):
     is_private: bool
     permissions: dict[str, bool] = Field(default_factory=lambda: {"pull": True})
     index_status: str
+    indexed_branch: str | None = None
     last_indexed_sha: str | None = None
     last_indexed_at: datetime | None = None
+    indexed_files_count: int = 0
+    indexed_chunks_count: int = 0
+    skipped_files_count: int = 0
     last_error: str | None = None
     created_at: datetime
     updated_at: datetime

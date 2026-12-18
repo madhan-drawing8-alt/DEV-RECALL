@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BrainCircuit,
   Calendar,
+  Database,
   ExternalLink,
   FolderGit2,
   GitBranch,
@@ -12,6 +13,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search as SearchIcon,
   ShieldCheck,
   Trash2,
   Unlock,
@@ -39,11 +41,13 @@ import {
   fetchProject,
   linkProjectRepository,
   syncExperience,
+  syncProjectCodeIndex,
   unlinkProjectRepository,
   updateExperience,
   updateProject,
 } from "../services/api";
 import type {
+  CodeIndexSyncResponse,
   Experience,
   ExperiencePayload,
   ExperienceType,
@@ -85,6 +89,9 @@ export function ProjectDetailPage() {
   const [repoPickerOpen, setRepoPickerOpen] = useState(false);
   const [unlinkDialogOpen, setUnlinkDialogOpen] = useState(false);
   const [isUnlinkingRepo, setIsUnlinkingRepo] = useState(false);
+  const [isIndexingCode, setIsIndexingCode] = useState(false);
+  const [codeSyncResult, setCodeSyncResult] =
+    useState<CodeIndexSyncResponse | null>(null);
 
   const loadData = useCallback(async () => {
     if (!projectId) {
@@ -239,6 +246,45 @@ export function ProjectDetailPage() {
       );
     } finally {
       setIsUnlinkingRepo(false);
+    }
+  };
+
+  const handleSyncCodeIndex = async (fullReindex: boolean) => {
+    if (!project || !project.github_link) {
+      return;
+    }
+    setIsIndexingCode(true);
+    try {
+      const summary = await syncProjectCodeIndex(project.id, {
+        full_reindex: fullReindex,
+      });
+      setCodeSyncResult(summary);
+      const refreshed = await fetchProject(project.id);
+      setProject(refreshed);
+      if (summary.status === "indexed") {
+        showToast(
+          `Indexed ${summary.files_indexed} file(s) (${summary.files_unchanged} unchanged, ${summary.total_indexed_chunks} total chunks).`,
+          "success",
+        );
+      } else {
+        showToast(
+          summary.last_error || "Code indexing finished with warnings.",
+          "error",
+        );
+      }
+    } catch (error) {
+      const refreshed = await fetchProject(project.id).catch(() => null);
+      if (refreshed) {
+        setProject(refreshed);
+      }
+      showToast(
+        error instanceof Error
+          ? error.message
+          : "Failed to synchronize repository code index.",
+        "error",
+      );
+    } finally {
+      setIsIndexingCode(false);
     }
   };
 
@@ -430,9 +476,45 @@ export function ProjectDetailPage() {
                   status:{" "}
                   <span className="font-mono text-zinc-300">
                     {project.github_link.index_status}
-                  </span>{" "}
+                  </span>
+                  {project.github_link.indexed_files_count ? (
+                    <>
+                      {" "}
+                      · {project.github_link.indexed_files_count} files /{" "}
+                      {project.github_link.indexed_chunks_count ?? 0} chunks
+                    </>
+                  ) : null}
+                  {project.github_link.last_indexed_sha ? (
+                    <>
+                      {" "}
+                      ·{" "}
+                      <span className="font-mono">
+                        {project.github_link.last_indexed_sha.slice(0, 7)}
+                      </span>
+                    </>
+                  ) : null}{" "}
                   · Linked {formatDate(project.github_link.created_at)}
                 </p>
+
+                {codeSyncResult ? (
+                  <p className="text-[11px] text-emerald-300/90">
+                    Last sync ({codeSyncResult.branch}):{" "}
+                    {codeSyncResult.files_indexed} indexed,{" "}
+                    {codeSyncResult.files_unchanged} unchanged,{" "}
+                    {codeSyncResult.files_skipped} excluded/skipped,{" "}
+                    {codeSyncResult.files_deleted} deleted
+                    {codeSyncResult.truncated ? " (run cap reached)" : ""}.
+                  </p>
+                ) : null}
+
+                {project.github_link.last_error ? (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                  >
+                    Last index warning: {project.github_link.last_error}
+                  </div>
+                ) : null}
               </div>
             ) : (
               <p className="text-xs text-zinc-400">
@@ -445,6 +527,43 @@ export function ProjectDetailPage() {
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             {project.github_link ? (
               <>
+                <button
+                  type="button"
+                  disabled={isIndexingCode}
+                  onClick={() => void handleSyncCodeIndex(false)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-600/30 disabled:opacity-60"
+                >
+                  <Database
+                    className={`h-3.5 w-3.5 ${isIndexingCode ? "animate-pulse" : ""}`}
+                  />
+                  {isIndexingCode
+                    ? "Indexing..."
+                    : project.github_link.index_status === "never_indexed"
+                      ? "Index Code"
+                      : "Sync Index"}
+                </button>
+                {project.github_link.index_status !== "never_indexed" ? (
+                  <button
+                    type="button"
+                    disabled={isIndexingCode}
+                    onClick={() => void handleSyncCodeIndex(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isIndexingCode ? "animate-spin" : ""}`}
+                    />
+                    Full Re-index
+                  </button>
+                ) : null}
+                {(project.github_link.indexed_chunks_count ?? 0) > 0 ? (
+                  <Link
+                    to={`/search?mode=code&projectId=${project.id}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <SearchIcon className="h-3.5 w-3.5" />
+                    Search Code
+                  </Link>
+                ) : null}
                 <Link
                   to={`/projects/${project.id}/repository`}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"

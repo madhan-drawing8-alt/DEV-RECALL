@@ -196,11 +196,15 @@ class GitHubRepositoryLink(Base, TimestampMixin):
         nullable=False,
         index=True,
     )
+    indexed_branch: Mapped[str | None] = mapped_column(String(120), nullable=True)
     last_indexed_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_indexed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )
+    indexed_files_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    indexed_chunks_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    skipped_files_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     project: Mapped["Project"] = relationship()

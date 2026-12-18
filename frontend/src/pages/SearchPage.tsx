@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { AlertTriangle, BrainCircuit, Search as SearchIcon } from "lucide-react";
-import { Link } from "react-router-dom";
+import {
+  AlertTriangle,
+  BrainCircuit,
+  Code2,
+  FolderGit2,
+  GitBranch,
+  Search as SearchIcon,
+} from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
 import { ExperienceDetailModal } from "../components/experiences/ExperienceDetailModal";
 import { ExperienceFormModal } from "../components/experiences/ExperienceFormModal";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
@@ -18,10 +25,12 @@ import {
   fetchProjects,
   recallExperiences,
   searchExperiences,
+  searchIndexedCode,
   syncExperience,
   updateExperience,
 } from "../services/api";
 import type {
+  CodeSearchHit,
   Experience,
   ExperiencePayload,
   ExperienceType,
@@ -30,18 +39,26 @@ import type {
   RecalledExperienceItem,
 } from "../types/api";
 
-type SearchMode = "keyword" | "semantic";
+type SearchMode = "keyword" | "semantic" | "code";
 
 const PAGE_SIZE = 15;
 
 export function SearchPage() {
   const { showToast } = useToast();
+  const [searchParams] = useSearchParams();
+  const initialModeParam = searchParams.get("mode");
+  const initialProjectParam = searchParams.get("projectId") ?? "";
+  const initialMode: SearchMode =
+    initialModeParam === "semantic" || initialModeParam === "code"
+      ? initialModeParam
+      : "keyword";
 
-  const [mode, setMode] = useState<SearchMode>("keyword");
+  const [mode, setMode] = useState<SearchMode>(initialMode);
   const [query, setQuery] = useState("");
   const [experienceType, setExperienceType] = useState<ExperienceType | "">("");
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useState(initialProjectParam);
   const [technology, setTechnology] = useState("");
+  const [codeLanguage, setCodeLanguage] = useState("");
   const [recallBudget, setRecallBudget] = useState<RecallBudget>("low");
 
   const [projects, setProjects] = useState<Project[]>([]);
@@ -49,6 +66,7 @@ export function SearchPage() {
   const [recallResults, setRecallResults] = useState<RecalledExperienceItem[]>(
     [],
   );
+  const [codeResults, setCodeResults] = useState<CodeSearchHit[]>([]);
   const [recallStatus, setRecallStatus] = useState<
     "idle" | "ok" | "disabled" | "unavailable"
   >("idle");
@@ -161,12 +179,57 @@ export function SearchPage() {
     [],
   );
 
+  const executeCodeSearch = useCallback(
+    async (params: { q: string; projId: string; lang: string }) => {
+      const trimmed = params.q.trim();
+      if (!trimmed) {
+        setCodeResults([]);
+        setTotal(0);
+        setHasSearched(false);
+        setIsLoading(false);
+        return;
+      }
+
+      setIsLoading(true);
+      setErrorMessage(null);
+      try {
+        const resp = await searchIndexedCode({
+          q: trimmed,
+          projectId: params.projId || undefined,
+          language: params.lang || undefined,
+          limit: 25,
+        });
+        setCodeResults(resp.items);
+        setTotal(resp.total);
+        setHasSearched(true);
+      } catch (error) {
+        setCodeResults([]);
+        setTotal(0);
+        setErrorMessage(
+          error instanceof Error ? error.message : "Code search request failed.",
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     void fetchProjects(1, 100)
       .then((res) => setProjects(res.items))
       .catch(() => undefined);
-    void executeKeywordSearch(1, { q: "", type: "", projId: "", tech: "" });
-  }, [executeKeywordSearch]);
+    if (initialMode === "keyword") {
+      void executeKeywordSearch(1, {
+        q: "",
+        type: "",
+        projId: initialProjectParam,
+        tech: "",
+      });
+    } else {
+      setIsLoading(false);
+    }
+  }, [executeKeywordSearch, initialMode, initialProjectParam]);
 
   const handleModeSwitch = (nextMode: SearchMode) => {
     if (nextMode === mode) {
@@ -183,18 +246,31 @@ export function SearchPage() {
         projId: projectId,
         tech: technology,
       });
+    } else if (nextMode === "semantic") {
+      if (query.trim()) {
+        void executeSemanticRecall({
+          q: query,
+          type: experienceType,
+          projId: projectId,
+          tech: technology,
+          budget: recallBudget,
+        });
+      } else {
+        setRecallResults([]);
+        setTotal(0);
+        setRecallStatus("idle");
+        setHasSearched(false);
+        setIsLoading(false);
+      }
     } else if (query.trim()) {
-      void executeSemanticRecall({
+      void executeCodeSearch({
         q: query,
-        type: experienceType,
         projId: projectId,
-        tech: technology,
-        budget: recallBudget,
+        lang: codeLanguage,
       });
     } else {
-      setRecallResults([]);
+      setCodeResults([]);
       setTotal(0);
-      setRecallStatus("idle");
       setHasSearched(false);
       setIsLoading(false);
     }
@@ -208,6 +284,19 @@ export function SearchPage() {
         type: experienceType,
         projId: projectId,
         tech: technology,
+      });
+      return;
+    }
+
+    if (mode === "code") {
+      if (!query.trim()) {
+        setErrorMessage("Enter a symbol name, file path, or code term to search.");
+        return;
+      }
+      void executeCodeSearch({
+        q: query,
+        projId: projectId,
+        lang: codeLanguage,
       });
       return;
     }
@@ -230,14 +319,19 @@ export function SearchPage() {
     setExperienceType("");
     setProjectId("");
     setTechnology("");
+    setCodeLanguage("");
     setErrorMessage(null);
     setRecallError(null);
     if (mode === "keyword") {
       void executeKeywordSearch(1, { q: "", type: "", projId: "", tech: "" });
-    } else {
+    } else if (mode === "semantic") {
       setRecallResults([]);
       setTotal(0);
       setRecallStatus("idle");
+      setHasSearched(false);
+    } else {
+      setCodeResults([]);
+      setTotal(0);
       setHasSearched(false);
     }
   };
@@ -250,13 +344,19 @@ export function SearchPage() {
         projId: projectId,
         tech: technology,
       });
-    } else if (query.trim()) {
+    } else if (mode === "semantic" && query.trim()) {
       await executeSemanticRecall({
         q: query,
         type: experienceType,
         projId: projectId,
         tech: technology,
         budget: recallBudget,
+      });
+    } else if (mode === "code" && query.trim()) {
+      await executeCodeSearch({
+        q: query,
+        projId: projectId,
+        lang: codeLanguage,
       });
     }
   };
@@ -321,10 +421,14 @@ export function SearchPage() {
     <div className="space-y-6">
       <PageHeader
         title="Search"
-        description="Find past engineering experiences using exact SQLite keyword search or Hindsight semantic memory recall."
+        description="Search engineering experiences via SQLite keyword search, Hindsight semantic recall, or SQLite FTS5 repository code search."
         badge={
           <StatusBadge variant="info">
-            {mode === "keyword" ? "SQLite Keyword Search" : "Hindsight Semantic Recall"}
+            {mode === "keyword"
+              ? "SQLite Keyword Search"
+              : mode === "semantic"
+                ? "Hindsight Semantic Recall"
+                : "SQLite FTS5 Code Search"}
           </StatusBadge>
         }
       />
@@ -332,7 +436,7 @@ export function SearchPage() {
       <div
         role="tablist"
         aria-label="Search mode"
-        className="inline-flex rounded-xl border border-zinc-800/80 bg-[#0c0f15] p-1"
+        className="inline-flex flex-wrap rounded-xl border border-zinc-800/80 bg-[#0c0f15] p-1"
       >
         <button
           type="button"
@@ -362,6 +466,20 @@ export function SearchPage() {
           <BrainCircuit className="h-3.5 w-3.5" />
           Semantic Recall
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "code"}
+          onClick={() => handleModeSwitch("code")}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+            mode === "code"
+              ? "bg-emerald-600 text-white"
+              : "text-zinc-400 hover:text-zinc-200"
+          }`}
+        >
+          <Code2 className="h-3.5 w-3.5" />
+          Code Index
+        </button>
       </div>
 
       <form
@@ -379,7 +497,9 @@ export function SearchPage() {
               placeholder={
                 mode === "keyword"
                   ? "Search title, description, context, technologies, or type..."
-                  : "Describe the problem or context you want to recall from Hindsight..."
+                  : mode === "semantic"
+                    ? "Describe the problem or context you want to recall from Hindsight..."
+                    : "Search indexed symbols, function names, file paths, or source snippets..."
               }
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2.5 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
             />
@@ -392,41 +512,51 @@ export function SearchPage() {
             {isLoading
               ? mode === "keyword"
                 ? "Searching..."
-                : "Recalling..."
+                : mode === "semantic"
+                  ? "Recalling..."
+                  : "Searching Code..."
               : mode === "keyword"
                 ? "Search"
-                : "Recall"}
+                : mode === "semantic"
+                  ? "Recall"
+                  : "Search Code"}
           </button>
         </div>
 
         <div
           className={`grid gap-3 ${
-            mode === "semantic" ? "sm:grid-cols-4" : "sm:grid-cols-3"
+            mode === "semantic"
+              ? "sm:grid-cols-4"
+              : mode === "code"
+                ? "sm:grid-cols-2"
+                : "sm:grid-cols-3"
           }`}
         >
-          <div className="space-y-1">
-            <label
-              htmlFor="search-type"
-              className="block text-xs text-zinc-400"
-            >
-              Experience Type
-            </label>
-            <select
-              id="search-type"
-              value={experienceType}
-              onChange={(e) =>
-                setExperienceType(e.target.value as ExperienceType | "")
-              }
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="">All Types</option>
-              {EXPERIENCE_TYPE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {mode !== "code" ? (
+            <div className="space-y-1">
+              <label
+                htmlFor="search-type"
+                className="block text-xs text-zinc-400"
+              >
+                Experience Type
+              </label>
+              <select
+                id="search-type"
+                value={experienceType}
+                onChange={(e) =>
+                  setExperienceType(e.target.value as ExperienceType | "")
+                }
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="">All Types</option>
+                {EXPERIENCE_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
 
           <div className="space-y-1">
             <label
@@ -450,22 +580,41 @@ export function SearchPage() {
             </select>
           </div>
 
-          <div className="space-y-1">
-            <label
-              htmlFor="search-tech"
-              className="block text-xs text-zinc-400"
-            >
-              Technology
-            </label>
-            <input
-              id="search-tech"
-              type="text"
-              value={technology}
-              onChange={(e) => setTechnology(e.target.value)}
-              placeholder="e.g. FastAPI, SQLite"
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
+          {mode === "code" ? (
+            <div className="space-y-1">
+              <label
+                htmlFor="search-code-lang"
+                className="block text-xs text-zinc-400"
+              >
+                Language
+              </label>
+              <input
+                id="search-code-lang"
+                type="text"
+                value={codeLanguage}
+                onChange={(e) => setCodeLanguage(e.target.value)}
+                placeholder="e.g. python, typescript, markdown"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <label
+                htmlFor="search-tech"
+                className="block text-xs text-zinc-400"
+              >
+                Technology
+              </label>
+              <input
+                id="search-tech"
+                type="text"
+                value={technology}
+                onChange={(e) => setTechnology(e.target.value)}
+                placeholder="e.g. FastAPI, SQLite"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+          )}
 
           {mode === "semantic" ? (
             <div className="space-y-1">
@@ -493,7 +642,9 @@ export function SearchPage() {
           <span>
             {mode === "keyword"
               ? "SQLite keyword search scoped strictly to your account."
-              : "Hindsight semantic recall returns matching memories hydrated from your SQLite records (no AI-generated summaries)."}
+              : mode === "semantic"
+                ? "Hindsight semantic recall returns matching memories hydrated from your SQLite records (no AI-generated summaries)."
+                : "SQLite FTS5 full-text search across indexed source-code chunks in your linked repositories (secrets, lockfiles, and binaries excluded)."}
           </span>
           {hasSearched ? (
             <button
@@ -551,7 +702,11 @@ export function SearchPage() {
           <span>
             {mode === "semantic" && recallStatus === "idle"
               ? "Enter a query to run Hindsight semantic recall."
-              : `${total} matching ${total === 1 ? "experience" : "experiences"}`}
+              : mode === "code" && !hasSearched
+                ? "Enter a symbol name, path, or code keyword to search indexed files."
+                : mode === "code"
+                  ? `${total} matching code ${total === 1 ? "chunk" : "chunks"}`
+                  : `${total} matching ${total === 1 ? "experience" : "experiences"}`}
           </span>
         </div>
 
@@ -559,8 +714,94 @@ export function SearchPage() {
           <div className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-8 text-sm text-zinc-400">
             {mode === "keyword"
               ? "Searching SQLite database..."
-              : "Querying Hindsight semantic memory..."}
+              : mode === "semantic"
+                ? "Querying Hindsight semantic memory..."
+                : "Searching SQLite FTS5 code index..."}
           </div>
+        ) : mode === "code" ? (
+          !hasSearched ? (
+            <div className="rounded-xl border border-dashed border-zinc-800 bg-[#10131a] p-10 text-center">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900 text-emerald-400">
+                <Code2 className="h-5 w-5" />
+              </div>
+              <p className="mt-3 text-sm font-medium text-zinc-200">
+                Indexed Repository Code Search
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
+                Search indexed functions, classes, components, file paths, and
+                implementation blocks stored in SQLite FTS5. Index a project on
+                its Project Detail page first if no chunks appear.
+              </p>
+            </div>
+          ) : codeResults.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-zinc-800 bg-[#10131a] p-10 text-center">
+              <p className="text-sm font-medium text-zinc-200">
+                No indexed code chunks matched this query.
+              </p>
+              <p className="mt-1 text-xs text-zinc-400">
+                Ensure the linked project repository has been indexed and try
+                broader symbol or keyword terms.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {codeResults.map((hit) => (
+                <article
+                  key={hit.chunk_id}
+                  className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 transition-colors hover:border-zinc-700/80"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="break-all font-mono text-sm font-medium text-indigo-300">
+                          {hit.file_path}
+                        </span>
+                        <StatusBadge variant="neutral">
+                          L{hit.start_line}–L{hit.end_line}
+                        </StatusBadge>
+                        {hit.symbol_name ? (
+                          <StatusBadge variant="info">
+                            {hit.chunk_type}: {hit.symbol_name}
+                          </StatusBadge>
+                        ) : null}
+                        {hit.language ? (
+                          <span className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                            {hit.language}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                        <Link
+                          to={`/projects/${hit.project_id}`}
+                          className="text-zinc-300 hover:text-zinc-100"
+                        >
+                          {hit.project_name}
+                        </Link>
+                        <span>·</span>
+                        <span className="font-mono">{hit.repository_full_name}</span>
+                        <span className="inline-flex items-center gap-1 font-mono text-zinc-500">
+                          <GitBranch className="h-3 w-3" />
+                          {hit.branch}
+                        </span>
+                      </div>
+                    </div>
+
+                    <Link
+                      to={`/projects/${hit.project_id}/repository`}
+                      className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                    >
+                      <FolderGit2 className="h-3.5 w-3.5" />
+                      Explore Repo
+                    </Link>
+                  </div>
+
+                  <pre className="mt-3 max-h-64 overflow-auto rounded-lg border border-zinc-800/80 bg-[#0b0e14] p-3 font-mono text-xs leading-relaxed text-zinc-200">
+                    <code>{hit.content}</code>
+                  </pre>
+                </article>
+              ))}
+            </div>
+          )
         ) : mode === "keyword" ? (
           keywordResults.length === 0 ? (
             <div className="rounded-xl border border-dashed border-zinc-800 bg-[#10131a] p-10 text-center">

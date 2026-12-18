@@ -17,7 +17,7 @@ import jwt
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import status
 from jwt import ExpiredSignatureError, InvalidTokenError
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -175,8 +175,12 @@ def serialize_repository_link(link: GitHubRepositoryLink) -> ProjectGitHubLinkRe
         is_private=link.is_private,
         permissions={"pull": True},
         index_status=link.index_status,
+        indexed_branch=link.indexed_branch,
         last_indexed_sha=link.last_indexed_sha,
         last_indexed_at=link.last_indexed_at,
+        indexed_files_count=link.indexed_files_count,
+        indexed_chunks_count=link.indexed_chunks_count,
+        skipped_files_count=link.skipped_files_count,
         last_error=link.last_error,
         created_at=link.created_at,
         updated_at=link.updated_at,
@@ -1316,11 +1320,19 @@ class GitHubService:
                 code="github_link_not_found",
                 status_code=status.HTTP_404_NOT_FOUND,
             )
+        db.execute(
+            text("DELETE FROM code_chunks_fts WHERE project_id = :project_id"),
+            {"project_id": project_id},
+        )
         db.delete(link)
         db.commit()
 
     def disconnect_user(self, db: Session, user: User) -> tuple[int, int]:
         """Remove stored GitHub OAuth credentials, installations, and repo links for user."""
+        db.execute(
+            text("DELETE FROM code_chunks_fts WHERE owner_id = :owner_id"),
+            {"owner_id": user.id},
+        )
         removed_links = (
             db.execute(
                 delete(GitHubRepositoryLink).where(

@@ -1,9 +1,10 @@
 """FastAPI dependency helpers for shared services."""
 
-from fastapi import Request
+from fastapi import Depends, Request
 
 from app.core.config import get_settings
 from app.services.agent import AgentService
+from app.services.code_index import CodeIndexService
 from app.services.github import GitHubService
 from app.services.hindsight import HindsightService
 from app.services.llm import LLMProvider, OpenAICompatibleLLMProvider
@@ -27,11 +28,14 @@ def get_llm_provider(request: Request) -> LLMProvider:
     return provider
 
 
-def get_agent_service(request: Request) -> AgentService:
-    """Build or return an AgentService wired to the app's Hindsight & LLM services."""
+def get_agent_service(
+    hindsight_service: HindsightService = Depends(get_hindsight_service),
+    llm_provider: LLMProvider = Depends(get_llm_provider),
+) -> AgentService:
+    """Build an AgentService wired to the app's Hindsight & LLM services."""
     return AgentService(
-        hindsight_service=get_hindsight_service(request),
-        llm_provider=get_llm_provider(request),
+        hindsight_service=hindsight_service,
+        llm_provider=llm_provider,
     )
 
 
@@ -42,3 +46,10 @@ def get_github_service(request: Request) -> GitHubService:
         service = GitHubService(settings=get_settings())
         request.app.state.github_service = service
     return service
+
+
+def get_code_index_service(
+    github_service: GitHubService = Depends(get_github_service),
+) -> CodeIndexService:
+    """Build a CodeIndexService bound to the application's GitHubService."""
+    return CodeIndexService(github_service=github_service)
