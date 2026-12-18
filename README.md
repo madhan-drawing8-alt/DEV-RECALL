@@ -331,3 +331,8 @@ From `frontend/`:
 .\node_modules\.bin\tsc.cmd --noEmit
 npm.cmd run build
 ```
+
+## PR Intelligence Verification
+
+This documentation change verifies DEVRECALL's
+read-only Pull Request Intelligence workflow.
