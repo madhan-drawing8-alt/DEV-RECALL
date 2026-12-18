@@ -237,6 +237,9 @@ export interface AgentAnalyzePayload {
   technologies: string[];
   recall_budget?: RecallBudget | null;
   recall_limit?: number;
+  include_code_context?: boolean;
+  allow_private_code_llm_disclosure?: boolean;
+  code_limit?: number;
 }
 
 export interface ProblemUnderstanding {
@@ -256,6 +259,43 @@ export interface AgentEvidenceItem {
   rationale: string;
 }
 
+export interface AgentCodeChunkItem {
+  chunk_id: string;
+  project_id: string;
+  project_name: string;
+  repository_full_name: string;
+  branch: string;
+  commit_sha: string | null;
+  file_path: string;
+  symbol_name: string | null;
+  chunk_type: string;
+  language: string | null;
+  start_line: number;
+  end_line: number;
+  content: string;
+  score: number;
+}
+
+export interface AgentCodeEvidenceItem {
+  chunk_id: string;
+  project_id: string;
+  project_name: string;
+  repository_full_name: string;
+  branch: string;
+  file_path: string;
+  symbol_name: string | null;
+  start_line: number;
+  end_line: number;
+  relevance: "direct_match" | "context_match" | "related_pattern";
+  rationale: string;
+}
+
+export type CodeRetrievalStatus =
+  | "disabled"
+  | "ok"
+  | "no_matches"
+  | "private_consent_required";
+
 export interface AgentRunResponse {
   id: string;
   project_id: string | null;
@@ -268,6 +308,11 @@ export interface AgentRunResponse {
   no_relevant_memories: boolean;
   recall_status: "ok" | "disabled" | "unavailable";
   recall_error: string | null;
+  retrieved_code_chunks?: AgentCodeChunkItem[];
+  code_evidence?: AgentCodeEvidenceItem[];
+  code_retrieval_status?: CodeRetrievalStatus;
+  code_retrieval_notice?: string | null;
+  private_code_consented?: boolean;
   recommended_action: RecommendedAction;
   recommendation: string;
   reasoning: string;

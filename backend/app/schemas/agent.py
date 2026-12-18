@@ -47,6 +47,9 @@ class AgentAnalyzeRequest(BaseModel):
     technologies: list[str] = Field(default_factory=list, max_length=25)
     recall_budget: Literal["low", "mid", "high"] | None = None
     recall_limit: int = Field(default=6, ge=1, le=15)
+    include_code_context: bool = False
+    allow_private_code_llm_disclosure: bool = False
+    code_limit: int = Field(default=6, ge=1, le=12)
 
     @field_validator("problem_statement")
     @classmethod
@@ -88,6 +91,41 @@ class AgentEvidenceItem(BaseModel):
     rationale: str
 
 
+class AgentCodeChunkItem(BaseModel):
+    """Indexed repository code chunk retrieved via SQLite FTS5 for dual retrieval."""
+
+    chunk_id: str
+    project_id: str
+    project_name: str
+    repository_full_name: str
+    branch: str
+    commit_sha: str | None = None
+    file_path: str
+    symbol_name: str | None = None
+    chunk_type: str
+    language: str | None = None
+    start_line: int
+    end_line: int
+    content: str
+    score: float = 0.0
+
+
+class AgentCodeEvidenceItem(BaseModel):
+    """Source-code citation strictly grounded in retrieved SQLite FTS5 chunks."""
+
+    chunk_id: str
+    project_id: str
+    project_name: str
+    repository_full_name: str
+    branch: str
+    file_path: str
+    symbol_name: str | None = None
+    start_line: int
+    end_line: int
+    relevance: Literal["direct_match", "context_match", "related_pattern"]
+    rationale: str
+
+
 class AgentRunResponse(BaseModel):
     """Complete structured output and outcome tracking for an agent analysis run."""
 
@@ -103,6 +141,14 @@ class AgentRunResponse(BaseModel):
     no_relevant_memories: bool
     recall_status: Literal["ok", "disabled", "unavailable"]
     recall_error: str | None = None
+
+    retrieved_code_chunks: list[AgentCodeChunkItem] = Field(default_factory=list)
+    code_evidence: list[AgentCodeEvidenceItem] = Field(default_factory=list)
+    code_retrieval_status: Literal[
+        "disabled", "ok", "no_matches", "private_consent_required"
+    ] = "disabled"
+    code_retrieval_notice: str | None = None
+    private_code_consented: bool = False
 
     recommended_action: RecommendedAction
     recommendation: str

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   Bot,
+  Code2,
   History,
   Loader2,
+  Lock,
   RefreshCw,
   Send,
   Sparkles,
@@ -86,6 +88,9 @@ export function AgentPage() {
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [technologies, setTechnologies] = useState<string[]>([]);
   const [recallBudget, setRecallBudget] = useState<RecallBudget>("low");
+  const [includeCodeContext, setIncludeCodeContext] = useState(false);
+  const [allowPrivateCodeDisclosure, setAllowPrivateCodeDisclosure] =
+    useState(false);
 
   // Active run & analysis request state
   const [activeRun, setActiveRun] = useState<AgentRunResponse | null>(null);
@@ -205,6 +210,9 @@ export function AgentPage() {
         project_id: selectedProjectId || null,
         technologies,
         recall_budget: recallBudget,
+        include_code_context: includeCodeContext,
+        allow_private_code_llm_disclosure:
+          includeCodeContext && allowPrivateCodeDisclosure,
       });
       setActiveRun(result);
       showToast(
@@ -387,6 +395,11 @@ export function AgentPage() {
   })();
 
   const totalRunPages = Math.max(1, Math.ceil(runsTotal / HISTORY_PAGE_SIZE));
+  const selectedProject =
+    projects.find((proj) => proj.id === selectedProjectId) ?? null;
+  const hasAnyPrivateLinkedRepo = selectedProject
+    ? Boolean(selectedProject.github_link?.is_private)
+    : projects.some((proj) => Boolean(proj.github_link?.is_private));
 
   return (
     <div className="space-y-6">
@@ -552,6 +565,62 @@ export function AgentPage() {
               placeholder="FastAPI, SQLite, React..."
             />
           </div>
+        </div>
+
+        {/* Dual Retrieval Controls & Private Code Disclosure Consent */}
+        <div className="space-y-3 rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-3.5">
+          <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-200">
+            <input
+              type="checkbox"
+              checked={includeCodeContext}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setIncludeCodeContext(checked);
+                if (!checked) {
+                  setAllowPrivateCodeDisclosure(false);
+                }
+              }}
+              className="mt-0.5 h-4 w-4 rounded border-zinc-700 bg-zinc-900 text-indigo-500 focus:ring-indigo-500"
+            />
+            <span className="space-y-0.5">
+              <span className="flex items-center gap-1.5 font-medium text-zinc-100">
+                <Code2 className="h-3.5 w-3.5 text-emerald-400" />
+                Dual Retrieval: Include Indexed Repository Source Code (SQLite FTS5)
+              </span>
+              <span className="block text-[11px] text-zinc-400">
+                Combines Hindsight historical memories with matching source-code
+                chunks from your indexed GitHub repositories.
+              </span>
+            </span>
+          </label>
+
+          {includeCodeContext && hasAnyPrivateLinkedRepo ? (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
+              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-amber-100">
+                <input
+                  type="checkbox"
+                  checked={allowPrivateCodeDisclosure}
+                  onChange={(e) =>
+                    setAllowPrivateCodeDisclosure(e.target.checked)
+                  }
+                  className="mt-0.5 h-4 w-4 rounded border-amber-500/50 bg-zinc-900 text-amber-500 focus:ring-amber-500"
+                />
+                <span className="space-y-1">
+                  <span className="flex items-center gap-1.5 font-semibold">
+                    <Lock className="h-3.5 w-3.5 text-amber-300" />
+                    Private Repository LLM Disclosure Consent
+                  </span>
+                  <span className="block text-[11px] leading-relaxed text-amber-200/90">
+                    One or more accessible repositories are private. Checking
+                    this grants explicit consent to send small matched source
+                    excerpts (never .env files, keys, or binaries) to the
+                    configured external LLM provider. Leave unchecked to keep
+                    private source code out of external LLM prompts.
+                  </span>
+                </span>
+              </label>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 pt-3">

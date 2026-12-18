@@ -2,14 +2,19 @@ import {
   AlertTriangle,
   BrainCircuit,
   CheckCircle2,
+  Code2,
   Eye,
   FileSearch,
+  FolderGit2,
   GitBranch,
   Link2,
+  Lock,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import type {
+  AgentCodeEvidenceItem,
   AgentEvidenceItem,
   AgentOutcomeStatus,
   AgentRunResponse,
@@ -76,6 +81,15 @@ const RELEVANCE_META: Record<
   cautionary: { variant: "warning", label: "Cautionary" },
 };
 
+const CODE_RELEVANCE_META: Record<
+  AgentCodeEvidenceItem["relevance"],
+  { variant: "success" | "info" | "neutral"; label: string }
+> = {
+  direct_match: { variant: "success", label: "Direct Code Match" },
+  context_match: { variant: "info", label: "Implementation Context" },
+  related_pattern: { variant: "neutral", label: "Related Pattern" },
+};
+
 export function ActionBadge({ action }: { action: RecommendedAction }) {
   const meta = ACTION_META[action] ?? ACTION_META.CREATE;
   return <StatusBadge variant={meta.variant}>{meta.label}</StatusBadge>;
@@ -112,6 +126,9 @@ export function AgentAnalysisView({
     (item) => item.experience.verification_status === "verified",
   ).length;
   const unverifiedCount = run.recalled_experiences.length - verifiedCount;
+  const retrievedCodeChunks = run.retrieved_code_chunks ?? [];
+  const codeEvidence = run.code_evidence ?? [];
+  const codeRetrievalStatus = run.code_retrieval_status ?? "disabled";
 
   return (
     <div className="space-y-4">
@@ -149,7 +166,7 @@ export function AgentAnalysisView({
             </p>
           </div>
         </div>
-      ) : run.no_relevant_memories ? (
+      ) : run.no_relevant_memories && retrievedCodeChunks.length === 0 ? (
         <div
           role="status"
           className="flex items-start gap-3 rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-4 text-xs text-indigo-200"
@@ -157,12 +174,30 @@ export function AgentAnalysisView({
           <FileSearch className="mt-0.5 h-4 w-4 shrink-0 text-indigo-300" />
           <div className="space-y-1">
             <p className="font-semibold text-indigo-100">
-              No Relevant Prior Engineering Memories Found
+              No Relevant Prior Engineering Memories or Indexed Code Found
             </p>
             <p className="text-indigo-200/90">
-              Hindsight searched your authorized project memories and found no
-              matching experiences. Per DEVRECALL grounding rules, action is set
-              to CREATE with no fabricated references.
+              Hindsight found no matching historical experiences. Per DEVRECALL
+              grounding rules, action is set to CREATE with no fabricated
+              references.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {codeRetrievalStatus === "private_consent_required" ? (
+        <div
+          role="status"
+          className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200"
+        >
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <div className="space-y-1">
+            <p className="font-semibold text-amber-100">
+              Private Repository Code Omitted (Consent Required)
+            </p>
+            <p className="text-amber-200/90">
+              {run.code_retrieval_notice ||
+                "Matching code belongs to a private repository and was withheld from the external LLM."}
             </p>
           </div>
         </div>
@@ -476,6 +511,119 @@ export function AgentAnalysisView({
           </div>
         )}
       </section>
+
+      {/* Dual Retrieval Source 2: Current Indexed Repository Code */}
+      {codeRetrievalStatus !== "disabled" ? (
+        <section className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-300 uppercase">
+              <Code2 className="h-3.5 w-3.5 text-emerald-400" />
+              Current Repository Code Evidence ({codeEvidence.length} cited ·{" "}
+              {retrievedCodeChunks.length} chunks)
+            </div>
+            <span className="text-[11px] text-zinc-500">
+              SQLite FTS5 indexed source (separate from Hindsight memories)
+            </span>
+          </div>
+
+          {codeEvidence.length > 0 ? (
+            <div className="mt-3 space-y-2.5">
+              {codeEvidence.map((cev) => {
+                const relMeta =
+                  CODE_RELEVANCE_META[cev.relevance] ??
+                  CODE_RELEVANCE_META.context_match;
+                return (
+                  <div
+                    key={cev.chunk_id}
+                    className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="break-all font-mono text-xs font-semibold text-indigo-300">
+                            {cev.file_path}
+                          </span>
+                          <StatusBadge variant="neutral">
+                            L{cev.start_line}–L{cev.end_line}
+                          </StatusBadge>
+                          {cev.symbol_name ? (
+                            <StatusBadge variant="info">
+                              {cev.symbol_name}
+                            </StatusBadge>
+                          ) : null}
+                          <StatusBadge variant={relMeta.variant}>
+                            {relMeta.label}
+                          </StatusBadge>
+                        </div>
+                        <p className="text-[11px] text-zinc-400">
+                          {cev.project_name} ·{" "}
+                          <span className="font-mono">
+                            {cev.repository_full_name}
+                          </span>{" "}
+                          ({cev.branch})
+                        </p>
+                      </div>
+                      <Link
+                        to={`/projects/${cev.project_id}/repository`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                      >
+                        <FolderGit2 className="h-3.5 w-3.5" />
+                        Explorer
+                      </Link>
+                    </div>
+                    <p className="mt-2 text-xs leading-relaxed text-zinc-300">
+                      {cev.rationale}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {retrievedCodeChunks.length === 0 ? (
+            <p className="mt-3 text-xs text-zinc-400">
+              {run.code_retrieval_notice ||
+                "No matching indexed repository code chunks were retrieved for this query."}
+            </p>
+          ) : (
+            <div className="mt-3 space-y-2.5">
+              {retrievedCodeChunks.map((chunk) => (
+                <div
+                  key={chunk.chunk_id}
+                  className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <span className="break-all font-mono text-xs font-medium text-zinc-100">
+                        {chunk.file_path}
+                      </span>
+                      <StatusBadge variant="neutral">
+                        L{chunk.start_line}–L{chunk.end_line}
+                      </StatusBadge>
+                      {chunk.symbol_name ? (
+                        <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">
+                          {chunk.symbol_name}
+                        </span>
+                      ) : null}
+                      {chunk.language ? (
+                        <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400">
+                          {chunk.language}
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="font-mono text-[11px] text-zinc-500">
+                      {chunk.repository_full_name} · {chunk.branch}
+                    </span>
+                  </div>
+                  <pre className="mt-2.5 max-h-48 overflow-auto rounded-md border border-zinc-800/80 bg-[#0b0e14] p-2.5 font-mono text-[11px] leading-relaxed text-zinc-200">
+                    <code>{chunk.content}</code>
+                  </pre>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import DateTime, ForeignKey, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
@@ -52,6 +52,20 @@ class AgentRun(Base, TimestampMixin):
         String(32), default="ok", nullable=False
     )
     recall_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    retrieved_code_chunks_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    code_evidence_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    code_retrieval_status: Mapped[str] = mapped_column(
+        String(32), default="disabled", nullable=False
+    )
+    code_retrieval_notice: Mapped[str | None] = mapped_column(Text, nullable=True)
+    private_code_consented: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
 
     recommended_action: Mapped[str] = mapped_column(String(20), nullable=False)
     recommendation: Mapped[str] = mapped_column(Text, nullable=False)

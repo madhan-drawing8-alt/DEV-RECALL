@@ -238,6 +238,42 @@ def run_migrations(engine: Engine) -> None:
                 )
             ),
         ),
+        (
+            "0015_add_agent_run_dual_retrieval_columns",
+            lambda conn: (
+                (
+                    _add_column_if_missing(
+                        conn,
+                        "agent_runs",
+                        "retrieved_code_chunks_json",
+                        "JSON NOT NULL DEFAULT '[]'",
+                    ),
+                    _add_column_if_missing(
+                        conn,
+                        "agent_runs",
+                        "code_evidence_json",
+                        "JSON NOT NULL DEFAULT '[]'",
+                    ),
+                    _add_column_if_missing(
+                        conn,
+                        "agent_runs",
+                        "code_retrieval_status",
+                        "VARCHAR(32) NOT NULL DEFAULT 'disabled'",
+                    ),
+                    _add_column_if_missing(
+                        conn, "agent_runs", "code_retrieval_notice", "TEXT"
+                    ),
+                    _add_column_if_missing(
+                        conn,
+                        "agent_runs",
+                        "private_code_consented",
+                        "BOOLEAN NOT NULL DEFAULT 0",
+                    ),
+                )
+                if inspect(conn).has_table("agent_runs")
+                else None
+            ),
+        ),
     ]
 
     with engine.begin() as conn:

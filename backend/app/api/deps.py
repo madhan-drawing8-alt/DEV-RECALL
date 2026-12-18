@@ -28,17 +28,6 @@ def get_llm_provider(request: Request) -> LLMProvider:
     return provider
 
 
-def get_agent_service(
-    hindsight_service: HindsightService = Depends(get_hindsight_service),
-    llm_provider: LLMProvider = Depends(get_llm_provider),
-) -> AgentService:
-    """Build an AgentService wired to the app's Hindsight & LLM services."""
-    return AgentService(
-        hindsight_service=hindsight_service,
-        llm_provider=llm_provider,
-    )
-
-
 def get_github_service(request: Request) -> GitHubService:
     """Return the application-scoped GitHubService instance."""
     service = getattr(request.app.state, "github_service", None)
@@ -53,3 +42,16 @@ def get_code_index_service(
 ) -> CodeIndexService:
     """Build a CodeIndexService bound to the application's GitHubService."""
     return CodeIndexService(github_service=github_service)
+
+
+def get_agent_service(
+    hindsight_service: HindsightService = Depends(get_hindsight_service),
+    llm_provider: LLMProvider = Depends(get_llm_provider),
+    code_index_service: CodeIndexService = Depends(get_code_index_service),
+) -> AgentService:
+    """Build an AgentService wired to Hindsight, LLM, and SQLite code index services."""
+    return AgentService(
+        hindsight_service=hindsight_service,
+        llm_provider=llm_provider,
+        code_index_service=code_index_service,
+    )

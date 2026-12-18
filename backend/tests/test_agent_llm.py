@@ -230,6 +230,7 @@ def test_grounding_drops_fabricated_evidence_and_forces_create_when_no_memories(
         _,
         _,
         evidence,
+        code_ev,
         confidence,
         _,
     ) = _ground_analysis_output(
@@ -239,6 +240,7 @@ def test_grounding_drops_fabricated_evidence_and_forces_create_when_no_memories(
         [real_item],
         "ok",
     )
+    assert code_ev == []
     assert understanding.summary == "Need SQLite-backed JWT logout revocation."
     assert action == "REUSE"
     assert confidence == "high"
@@ -253,13 +255,14 @@ def test_grounding_drops_fabricated_evidence_and_forces_create_when_no_memories(
         "evidence": [{"experience_id": "exp-real-1", "rationale": "Should be removed"}],
         "confidence": "high",
     }
-    _, action_none, _, _, risks_none, ev_none, conf_none, _ = _ground_analysis_output(
+    _, action_none, _, _, risks_none, ev_none, code_ev_none, conf_none, _ = _ground_analysis_output(
         raw_no_mem_bad_action,
         payload,
         "How should we revoke JWT tokens",
         [],
         "ok",
     )
+    assert code_ev_none == []
     assert action_none == "CREATE"
     assert ev_none == []
     assert conf_none == "none"
