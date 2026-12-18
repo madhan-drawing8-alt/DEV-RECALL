@@ -1,6 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LogOut, Settings as SettingsIcon, User as UserIcon } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  GitHubConnectionCard,
+  type GitHubOAuthBanner,
+} from "../components/github/GitHubConnectionCard";
 import { PageHeader } from "../components/ui/PageHeader";
 import { PlaceholderPanel } from "../components/ui/PlaceholderPanel";
 import { StatusBadge } from "../components/ui/StatusBadge";
@@ -8,11 +12,30 @@ import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import type { BackendHealthState } from "../hooks/useBackendHealth";
 import { API_BASE_URL, fetchAgentStatus } from "../services/api";
-import type { AgentStatusResponse } from "../types/api";
+import type { AgentStatusResponse, GitHubStatusResponse } from "../types/api";
 
 interface SettingsPageProps {
   backend: BackendHealthState;
 }
+
+const GITHUB_CALLBACK_ERROR_MESSAGES: Record<string, string> = {
+  oauth_state_expired:
+    "GitHub authorization expired before completion. Please try connecting again.",
+  oauth_state_replayed:
+    "This GitHub authorization link was already used. Start a new connection.",
+  oauth_state_user_mismatch:
+    "GitHub OAuth state belongs to a different DEVRECALL user.",
+  invalid_oauth_state:
+    "Invalid GitHub OAuth state signature. Please retry connecting.",
+  github_oauth_denied:
+    "GitHub rejected the authorization request. Please try again.",
+  github_oauth_rejected:
+    "GitHub authorization failed. Please check your App settings and retry.",
+  github_not_configured:
+    "GitHub App integration is not configured on the backend.",
+  missing_oauth_params:
+    "GitHub OAuth callback was missing required authorization parameters.",
+};
 
 function formatHindsightStatus(backend: BackendHealthState): string {
   if (backend.connectionState === "offline") {
@@ -64,16 +87,83 @@ function formatLlmStatus(
   }
 }
 
+function formatGitHubRuntimeStatus(
+  backend: BackendHealthState,
+  githubStatus: GitHubStatusResponse | null,
+): string {
+  if (backend.connectionState === "offline") {
+    return "Backend Offline (Status Unknown)";
+  }
+  if (!githubStatus) {
+    return "Checking...";
+  }
+  if (githubStatus.status === "disabled") {
+    return "Disabled (Set GITHUB_ENABLED=true in backend/.env)";
+  }
+  if (githubStatus.status === "unconfigured") {
+    return `Unconfigured (Missing: ${
+      githubStatus.missing_config.join(", ") || "GitHub App settings"
+    })`;
+  }
+  if (githubStatus.connected && githubStatus.github_login) {
+    return `Connected (@${githubStatus.github_login} · Read-Only)`;
+  }
+  return "Ready (Not Connected)";
+}
+
 export function SettingsPage({ backend }: SettingsPageProps) {
   const { user, logout } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [agentStatus, setAgentStatus] = useState<AgentStatusResponse | null>(
     null,
   );
   const [isLoadingAgentStatus, setIsLoadingAgentStatus] = useState(true);
   const [agentStatusError, setAgentStatusError] = useState(false);
+
+  const [githubStatus, setGithubStatus] = useState<GitHubStatusResponse | null>(
+    null,
+  );
+  const [oauthBanner, setOauthBanner] = useState<GitHubOAuthBanner | null>(
+    null,
+  );
+  const [githubRefreshTrigger, setGithubRefreshTrigger] = useState(0);
+  const handledCallbackRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const githubOutcome = searchParams.get("github");
+    if (!githubOutcome) {
+      return;
+    }
+
+    const rawQuery = searchParams.toString();
+    if (handledCallbackRef.current === rawQuery) {
+      return;
+    }
+    handledCallbackRef.current = rawQuery;
+
+    if (githubOutcome === "connected") {
+      const msg = "GitHub account connected successfully.";
+      setOauthBanner({ kind: "success", message: msg });
+      showToast(msg, "success");
+      setGithubRefreshTrigger((n) => n + 1);
+    } else if (githubOutcome === "cancelled") {
+      const msg = "GitHub authorization was cancelled.";
+      setOauthBanner({ kind: "cancelled", message: msg });
+      showToast(msg, "error");
+    } else {
+      const errorCode = searchParams.get("code") ?? "";
+      const msg =
+        GITHUB_CALLBACK_ERROR_MESSAGES[errorCode] ??
+        "GitHub authorization failed. Please try connecting again.";
+      setOauthBanner({ kind: "error", message: msg });
+      showToast(msg, "error");
+    }
+
+    navigate("/settings", { replace: true });
+  }, [searchParams, navigate, showToast]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,15 +207,18 @@ export function SettingsPage({ backend }: SettingsPageProps) {
         agentStatusError,
       ),
     },
-    { label: "GitHub Repository Indexing", value: "Not Configured (Later Phase)" },
+    {
+      label: "GitHub Integration",
+      value: formatGitHubRuntimeStatus(backend, githubStatus),
+    },
   ];
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Authenticated account details, live backend, Hindsight, and LLM runtime status, and upcoming integration scope."
-        badge={<StatusBadge variant="info">Phase 4 Active</StatusBadge>}
+        description="Authenticated account details, GitHub App connection management, live runtime status, and upcoming integration scope."
+        badge={<StatusBadge variant="info">Phase 5 Active</StatusBadge>}
       />
 
       {user ? (
@@ -170,14 +263,21 @@ export function SettingsPage({ backend }: SettingsPageProps) {
         </section>
       ) : null}
 
+      <GitHubConnectionCard
+        oauthBanner={oauthBanner}
+        onDismissBanner={() => setOauthBanner(null)}
+        onStatusChange={setGithubStatus}
+        refreshTrigger={githubRefreshTrigger}
+      />
+
       <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6">
         <h2 className="text-sm font-semibold text-zinc-100">
           Client Runtime Configuration
         </h2>
         <p className="mt-1 text-xs text-zinc-400">
           Public frontend configuration and live backend runtime readiness.
-          Authentication secrets, Hindsight keys, and LLM API keys remain
-          strictly on the backend.
+          Authentication secrets, Hindsight keys, LLM API keys, and GitHub App
+          credentials remain strictly on the backend.
         </p>
 
         <dl className="mt-4 divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/70 bg-zinc-950/60">
@@ -197,11 +297,12 @@ export function SettingsPage({ backend }: SettingsPageProps) {
 
       <PlaceholderPanel
         icon={SettingsIcon}
-        title="External Integrations Pending Later Phases"
-        phaseLabel="Coming Later"
-        description="Automated GitHub repository indexing and multi-member team workspaces are deferred to later phases. Hindsight Cloud memory and the AI Engineering Agent LLM provider are active and managed solely in backend environment configuration."
+        title="Upcoming Repository & Team Capabilities"
+        phaseLabel="Next Milestones"
+        description="Read-only GitHub App OAuth and installation discovery are active. Repository tree browsing, incremental code indexing, PR intelligence, and team workspaces arrive in upcoming steps."
         plannedCapabilities={[
-          "GitHub App / repository indexing & PR provenance",
+          "Project repository picker, tree explorer & code indexing",
+          "Dual code + Hindsight retrieval and pull-request intelligence",
           "Team workspace sharing and cross-member permissions",
         ]}
       />

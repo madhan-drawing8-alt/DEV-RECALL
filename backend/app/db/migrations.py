@@ -30,14 +30,17 @@ def _create_index_if_table_exists(
     conn: Connection,
     table_name: str,
     index_name: str,
-    column_name: str,
+    columns_sql: str,
+    *,
+    unique: bool = False,
 ) -> None:
     inspector = inspect(conn)
     if inspector.has_table(table_name):
+        unique_kw = "UNIQUE " if unique else ""
         conn.execute(
             text(
-                f"CREATE INDEX IF NOT EXISTS {index_name} "
-                f"ON {table_name} ({column_name})"
+                f"CREATE {unique_kw}INDEX IF NOT EXISTS {index_name} "
+                f"ON {table_name} ({columns_sql})"
             )
         )
 
@@ -135,6 +138,26 @@ def run_migrations(engine: Engine) -> None:
                     "ix_github_repository_links_project_id",
                     "project_id",
                 ),
+            ),
+        ),
+        (
+            "0010_unique_github_repo_per_owner",
+            lambda conn: _create_index_if_table_exists(
+                conn,
+                "github_repository_links",
+                "uq_github_repo_links_owner_repo",
+                "owner_id, github_repo_id",
+                unique=True,
+            ),
+        ),
+        (
+            "0011_add_github_oauth_state_return_url",
+            lambda conn: (
+                _add_column_if_missing(
+                    conn, "github_oauth_states", "return_url", "VARCHAR(500)"
+                )
+                if inspect(conn).has_table("github_oauth_states")
+                else None
             ),
         ),
     ]

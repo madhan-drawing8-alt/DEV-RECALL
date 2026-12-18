@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     github_app_private_key_path: str | None = None
     github_token_encryption_key: SecretStr | None = None
     github_oauth_redirect_uri: str = "http://127.0.0.1:8000/api/github/callback"
+    github_frontend_return_url: str = "http://localhost:5173/settings"
     github_api_base_url: str = "https://api.github.com"
     github_web_base_url: str = "https://github.com"
     github_state_ttl_seconds: int = 600
@@ -211,6 +212,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "github_oauth_redirect_uri",
+        "github_frontend_return_url",
         "github_api_base_url",
         "github_web_base_url",
     )

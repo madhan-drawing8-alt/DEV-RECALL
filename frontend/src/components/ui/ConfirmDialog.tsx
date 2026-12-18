@@ -5,6 +5,7 @@ interface ConfirmDialogProps {
   title: string;
   description: string;
   confirmLabel?: string;
+  submittingLabel?: string;
   isSubmitting?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -15,6 +16,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = "Delete",
+  submittingLabel = "Deleting...",
   isSubmitting = false,
   onConfirm,
   onCancel,
@@ -74,7 +76,7 @@ export function ConfirmDialog({
             disabled={isSubmitting}
             className="rounded-lg border border-rose-500/40 bg-rose-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isSubmitting ? "Deleting..." : confirmLabel}
+            {isSubmitting ? submittingLabel : confirmLabel}
           </button>
         </div>
       </div>

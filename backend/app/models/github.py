@@ -43,6 +43,7 @@ class GitHubOAuthState(Base, TimestampMixin):
         DateTime(timezone=True),
         nullable=True,
     )
+    return_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     user: Mapped["User"] = relationship()
 
@@ -150,6 +151,13 @@ class GitHubRepositoryLink(Base, TimestampMixin):
     """Links an owned DEVRECALL Project to an authorized read-only GitHub repository."""
 
     __tablename__ = "github_repository_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "github_repo_id",
+            name="uq_github_repo_links_owner_repo",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(
         String(36),

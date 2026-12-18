@@ -71,6 +71,7 @@ export interface Project {
   status: string;
   owner_id: string | null;
   hindsight_bank_id: string | null;
+  github_link?: ProjectGitHubLink | null;
   experience_count: number;
   created_at: string;
   updated_at: string;
@@ -299,4 +300,94 @@ export interface AgentOutcomePayload {
   project_id?: string | null;
   target_experience_id?: string | null;
   experience_title?: string | null;
+}
+
+export type GitHubConfigState = "ready" | "unconfigured" | "disabled";
+
+export interface GitHubStatusResponse {
+  enabled: boolean;
+  configured: boolean;
+  status: GitHubConfigState;
+  missing_config: string[];
+  app_slug: string | null;
+  oauth_redirect_uri: string;
+  connected: boolean;
+  github_user_id: string | null;
+  github_login: string | null;
+  github_avatar_url: string | null;
+  token_expires_at: string | null;
+  installation_count: number;
+  linked_repository_count: number;
+}
+
+export interface GitHubConnectUrlResponse {
+  authorize_url: string;
+  install_url: string | null;
+  expires_at: string;
+}
+
+export interface GitHubInstallation {
+  id: string;
+  installation_id: number;
+  account_login: string;
+  account_type: string;
+  repository_selection: string;
+  permissions: Record<string, string>;
+  read_only_verified: boolean;
+  suspended_at: string | null;
+  last_synced_at: string | null;
+}
+
+export interface GitHubInstallationsResponse {
+  items: GitHubInstallation[];
+  total: number;
+}
+
+export interface GitHubRepositoryItem {
+  github_repo_id: number;
+  name: string;
+  full_name: string;
+  owner_login: string;
+  is_private: boolean;
+  default_branch: string | null;
+  html_url: string;
+  description: string | null;
+  language: string | null;
+  installation_id: number;
+  permissions: Record<string, boolean>;
+}
+
+export interface GitHubRepositoriesResponse {
+  items: GitHubRepositoryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface GitHubDisconnectResponse {
+  disconnected: boolean;
+  removed_installations: number;
+  removed_repository_links: number;
+}
+
+export interface ProjectGitHubLinkPayload {
+  installation_id: number;
+  github_repo_id: number;
+}
+
+export interface ProjectGitHubLink {
+  id: string;
+  project_id: string;
+  installation_id: number;
+  github_repo_id: number;
+  full_name: string;
+  default_branch: string | null;
+  is_private: boolean;
+  permissions: Record<string, boolean>;
+  index_status: string;
+  last_indexed_sha: string | null;
+  last_indexed_at: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
 }

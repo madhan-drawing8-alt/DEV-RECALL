@@ -6,8 +6,10 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError
 from app.models.experience import EngineeringExperience
+from app.models.github import GitHubRepositoryLink
 from app.models.project import Project
 from app.schemas.experience import ExperienceResponse
+from app.schemas.github import ProjectGitHubLinkResponse
 from app.schemas.project import ProjectResponse
 
 
@@ -32,8 +34,32 @@ def get_owned_project_or_404(
     return project
 
 
-def serialize_project(project: Project, experience_count: int = 0) -> ProjectResponse:
+def serialize_project(
+    project: Project,
+    experience_count: int = 0,
+    github_link: GitHubRepositoryLink | None = None,
+) -> ProjectResponse:
     """Convert a Project ORM row to a ProjectResponse."""
+    serialized_link = (
+        ProjectGitHubLinkResponse(
+            id=github_link.id,
+            project_id=github_link.project_id,
+            installation_id=github_link.installation_id,
+            github_repo_id=github_link.github_repo_id,
+            full_name=github_link.full_name,
+            default_branch=github_link.default_branch,
+            is_private=github_link.is_private,
+            permissions={"pull": True},
+            index_status=github_link.index_status,
+            last_indexed_sha=github_link.last_indexed_sha,
+            last_indexed_at=github_link.last_indexed_at,
+            last_error=github_link.last_error,
+            created_at=github_link.created_at,
+            updated_at=github_link.updated_at,
+        )
+        if github_link is not None
+        else None
+    )
     return ProjectResponse(
         id=project.id,
         name=project.name,
@@ -44,6 +70,7 @@ def serialize_project(project: Project, experience_count: int = 0) -> ProjectRes
         status=project.status,
         owner_id=project.owner_id,
         hindsight_bank_id=project.hindsight_bank_id,
+        github_link=serialized_link,
         experience_count=experience_count,
         created_at=project.created_at,
         updated_at=project.updated_at,

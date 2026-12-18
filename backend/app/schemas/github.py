@@ -71,10 +71,38 @@ class GitHubRepositoryItem(BaseModel):
 
 
 class GitHubRepositoriesResponse(BaseModel):
-    """List of repositories accessible to the user's verified installations."""
+    """Paginated list of repositories accessible to the user's verified installations."""
 
     items: list[GitHubRepositoryItem]
     total: int
+    page: int = 1
+    page_size: int = 20
+
+
+class ProjectGitHubLinkCreate(BaseModel):
+    """Request payload to bind an authorized GitHub repository to an owned project."""
+
+    installation_id: int = Field(..., ge=1)
+    github_repo_id: int = Field(..., ge=1)
+
+
+class ProjectGitHubLinkResponse(BaseModel):
+    """Serialized read-only repository link attached to a DEVRECALL project."""
+
+    id: str
+    project_id: str
+    installation_id: int
+    github_repo_id: int
+    full_name: str
+    default_branch: str | None = None
+    is_private: bool
+    permissions: dict[str, bool] = Field(default_factory=lambda: {"pull": True})
+    index_status: str
+    last_indexed_sha: str | None = None
+    last_indexed_at: datetime | None = None
+    last_error: str | None = None
+    created_at: datetime
+    updated_at: datetime
 
 
 class GitHubCallbackResponse(BaseModel):

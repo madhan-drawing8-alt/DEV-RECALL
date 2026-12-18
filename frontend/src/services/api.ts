@@ -10,12 +10,19 @@ import type {
   Experience,
   ExperiencePayload,
   ExperienceType,
+  GitHubConnectUrlResponse,
+  GitHubDisconnectResponse,
+  GitHubInstallationsResponse,
+  GitHubRepositoriesResponse,
+  GitHubStatusResponse,
   HealthResponse,
   LoginPayload,
   PaginatedAgentRunsResponse,
   PaginatedExperiencesResponse,
   PaginatedProjectsResponse,
   Project,
+  ProjectGitHubLink,
+  ProjectGitHubLinkPayload,
   ProjectPayload,
   RecallBudget,
   RecallSearchResponse,
@@ -143,7 +150,8 @@ async function requestJson<T>(
 
   if (!response.ok) {
     const { message, code } = await parseErrorMessage(response);
-    if (response.status === 401 && auth) {
+    const isGitHubTokenError = Boolean(code && code.startsWith("github_"));
+    if (response.status === 401 && auth && !isGitHubTokenError) {
       unauthorizedHandler?.();
     }
     throw new ApiClientError(message, response.status, code);
@@ -527,6 +535,92 @@ export async function recordAgentOutcome(
     {
       method: "POST",
       body: payload,
+    },
+  );
+}
+
+// --- GitHub App Integration ---
+
+export async function fetchGitHubStatus(
+  signal?: AbortSignal,
+): Promise<GitHubStatusResponse> {
+  return requestJson<GitHubStatusResponse>("/api/github/status", { signal });
+}
+
+export async function fetchGitHubConnectUrl(
+  signal?: AbortSignal,
+): Promise<GitHubConnectUrlResponse> {
+  return requestJson<GitHubConnectUrlResponse>("/api/github/connect-url", {
+    signal,
+  });
+}
+
+export async function fetchGitHubInstallations(
+  refresh = false,
+  signal?: AbortSignal,
+): Promise<GitHubInstallationsResponse> {
+  const params = new URLSearchParams();
+  if (refresh) {
+    params.set("refresh", "true");
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return requestJson<GitHubInstallationsResponse>(
+    `/api/github/installations${suffix}`,
+    { signal },
+  );
+}
+
+export interface GitHubRepositoriesParams {
+  installationId?: number;
+  q?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export async function fetchGitHubRepositories(
+  filters: GitHubRepositoriesParams = {},
+  signal?: AbortSignal,
+): Promise<GitHubRepositoriesResponse> {
+  const params = new URLSearchParams({
+    page: String(filters.page ?? 1),
+    page_size: String(filters.pageSize ?? 20),
+  });
+  if (filters.installationId !== undefined) {
+    params.set("installation_id", String(filters.installationId));
+  }
+  if (filters.q?.trim()) {
+    params.set("q", filters.q.trim());
+  }
+  return requestJson<GitHubRepositoriesResponse>(
+    `/api/github/repositories?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function disconnectGitHub(): Promise<GitHubDisconnectResponse> {
+  return requestJson<GitHubDisconnectResponse>("/api/github/connection", {
+    method: "DELETE",
+  });
+}
+
+export async function linkProjectRepository(
+  projectId: string,
+  payload: ProjectGitHubLinkPayload,
+): Promise<ProjectGitHubLink> {
+  return requestJson<ProjectGitHubLink>(
+    `/api/projects/${encodeURIComponent(projectId)}/github/link`,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
+export async function unlinkProjectRepository(projectId: string): Promise<void> {
+  return requestJson<void>(
+    `/api/projects/${encodeURIComponent(projectId)}/github/link`,
+    {
+      method: "DELETE",
     },
   );
 }

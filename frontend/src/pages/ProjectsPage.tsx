@@ -4,6 +4,7 @@ import {
   Calendar,
   ExternalLink,
   FolderGit2,
+  GitBranch,
   Pencil,
   Plus,
   Trash2,
@@ -185,6 +186,12 @@ export function ProjectsPage() {
                       <p className="mt-1 line-clamp-2 text-sm text-zinc-400">
                         {project.description || "No description provided."}
                       </p>
+                      {project.github_link ? (
+                        <div className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                          <GitBranch className="h-3 w-3" />
+                          <span>{project.github_link.full_name}</span>
+                        </div>
+                      ) : null}
                     </div>
                     <StatusBadge variant="neutral">
                       {project.experience_count}{" "}

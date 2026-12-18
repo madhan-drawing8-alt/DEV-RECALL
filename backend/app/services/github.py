@@ -17,8 +17,10 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import status
 from jwt import ExpiredSignatureError, InvalidTokenError
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.serializers import get_owned_project_or_404
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
 from app.models.github import (
@@ -28,7 +30,11 @@ from app.models.github import (
     GitHubRepositoryLink,
 )
 from app.models.user import User
-from app.schemas.github import GitHubInstallationResponse, GitHubRepositoryItem
+from app.schemas.github import (
+    GitHubInstallationResponse,
+    GitHubRepositoryItem,
+    ProjectGitHubLinkResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +100,26 @@ def serialize_installation(row: GitHubInstallation) -> GitHubInstallationRespons
         read_only_verified=_read_only_permissions_ok(perms),
         suspended_at=row.suspended_at,
         last_synced_at=row.last_synced_at,
+    )
+
+
+def serialize_repository_link(link: GitHubRepositoryLink) -> ProjectGitHubLinkResponse:
+    """Serialize a GitHubRepositoryLink ORM record into ProjectGitHubLinkResponse."""
+    return ProjectGitHubLinkResponse(
+        id=link.id,
+        project_id=link.project_id,
+        installation_id=link.installation_id,
+        github_repo_id=link.github_repo_id,
+        full_name=link.full_name,
+        default_branch=link.default_branch,
+        is_private=link.is_private,
+        permissions={"pull": True},
+        index_status=link.index_status,
+        last_indexed_sha=link.last_indexed_sha,
+        last_indexed_at=link.last_indexed_at,
+        last_error=link.last_error,
+        created_at=link.created_at,
+        updated_at=link.updated_at,
     )
 
 
@@ -256,7 +282,22 @@ class GitHubService:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             ) from exc
 
-    def create_oauth_state(self, db: Session, user_id: str) -> tuple[str, datetime]:
+    def _resolve_safe_return_url(self, frontend_origin: str | None) -> str:
+        """Restrict OAuth return URLs strictly to configured CORS origins or default."""
+        if frontend_origin:
+            cleaned = frontend_origin.strip().rstrip("/")
+            allowed = {o.strip().rstrip("/") for o in self._settings.cors_origins}
+            if cleaned in allowed:
+                return f"{cleaned}/settings"
+        return self._settings.github_frontend_return_url
+
+    def create_oauth_state(
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        return_url: str | None = None,
+    ) -> tuple[str, datetime]:
         """Create an HMAC-signed OAuth state token backed by a one-time SQLite nonce."""
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(seconds=self._settings.github_state_ttl_seconds)
@@ -267,6 +308,7 @@ class GitHubService:
                 id=nonce,
                 user_id=user_id,
                 expires_at=expires_at,
+                return_url=return_url,
             )
         )
         db.commit()
@@ -285,14 +327,14 @@ class GitHubService:
         )
         return state_token, expires_at
 
-    def consume_oauth_state(
+    def consume_oauth_state_with_return(
         self,
         db: Session,
         state_token: str,
         *,
         expected_user_id: str | None = None,
-    ) -> User:
-        """Validate HMAC signature, user binding, expiry, and consume one-time nonce."""
+    ) -> tuple[User, str]:
+        """Validate HMAC signature, user binding, expiry, consume nonce, and return target URL."""
         if not state_token or not state_token.strip():
             raise AppError(
                 message="Missing OAuth state parameter.",
@@ -388,14 +430,52 @@ class GitHubService:
                 code="inactive_user",
                 status_code=status.HTTP_401_UNAUTHORIZED,
             )
+        return user, (state_row.return_url or self._settings.github_frontend_return_url)
+
+    def consume_oauth_state(
+        self,
+        db: Session,
+        state_token: str,
+        *,
+        expected_user_id: str | None = None,
+    ) -> User:
+        """Validate OAuth state token, consume one-time nonce, and return the bound User."""
+        user, _ = self.consume_oauth_state_with_return(
+            db, state_token, expected_user_id=expected_user_id
+        )
         return user
 
+    def consume_cancelled_state_best_effort(
+        self,
+        db: Session,
+        state_token: str | None,
+        *,
+        expected_user_id: str | None = None,
+    ) -> str:
+        """Best-effort consume an unused state on OAuth cancel and return safe frontend URL."""
+        if not state_token:
+            return self._settings.github_frontend_return_url
+        try:
+            _, return_url = self.consume_oauth_state_with_return(
+                db, state_token, expected_user_id=expected_user_id
+            )
+            return return_url
+        except AppError:
+            return self._settings.github_frontend_return_url
+
     def build_connect_urls(
-        self, db: Session, user_id: str
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        frontend_origin: str | None = None,
     ) -> tuple[str, str | None, datetime]:
         """Build the GitHub OAuth authorize URL and optional App install URL."""
         self._require_configured()
-        state_token, expires_at = self.create_oauth_state(db, user_id)
+        safe_return = self._resolve_safe_return_url(frontend_origin)
+        state_token, expires_at = self.create_oauth_state(
+            db, user_id, return_url=safe_return
+        )
 
         query = urlencode(
             {
@@ -667,17 +747,17 @@ class GitHubService:
         synced.sort(key=lambda r: (r.account_login.lower(), r.installation_id))
         return synced
 
-    async def complete_oauth_callback(
+    async def complete_oauth_callback_with_return(
         self,
         db: Session,
         *,
         code: str,
         state: str,
         expected_user_id: str | None = None,
-    ) -> tuple[GitHubConnection, list[GitHubInstallation]]:
-        """Verify state, exchange code, fetch GitHub user + installations, and store encrypted token."""
+    ) -> tuple[GitHubConnection, list[GitHubInstallation], str]:
+        """Verify state, exchange code, store encrypted token, and return redirect URL."""
         self._require_configured()
-        user = self.consume_oauth_state(
+        user, return_url = self.consume_oauth_state_with_return(
             db, state, expected_user_id=expected_user_id
         )
 
@@ -727,6 +807,23 @@ class GitHubService:
             connection=connection,
             owner_id=user.id,
             remote_installations=remote_installs,
+        )
+        return connection, installations, return_url
+
+    async def complete_oauth_callback(
+        self,
+        db: Session,
+        *,
+        code: str,
+        state: str,
+        expected_user_id: str | None = None,
+    ) -> tuple[GitHubConnection, list[GitHubInstallation]]:
+        """Verify state, exchange code, fetch GitHub user + installations, and store encrypted token."""
+        connection, installations, _ = await self.complete_oauth_callback_with_return(
+            db,
+            code=code,
+            state=state,
+            expected_user_id=expected_user_id,
         )
         return connection, installations
 
@@ -857,46 +954,23 @@ class GitHubService:
         expires_at = _parse_github_datetime(body.get("expires_at"))
         return inst_token, expires_at
 
-    async def list_accessible_repositories(
+    async def _fetch_installation_repositories_live(
         self,
-        db: Session,
-        user: User,
         *,
-        installation_id: int | None = None,
+        user_token: str,
+        installation: GitHubInstallation,
+        max_pages: int = 5,
     ) -> list[GitHubRepositoryItem]:
-        """List read-only repositories accessible across the user's verified installations."""
-        self._require_configured()
-        connection = self._get_user_connection_or_error(db, user.id)
-        user_token = self.decrypt_token(connection.encrypted_access_token)
-
-        owned_installs = await self.get_user_installations(db, user, refresh=False)
-        if not owned_installs:
-            owned_installs = await self.get_user_installations(db, user, refresh=True)
-
-        if installation_id is not None:
-            owned_installs = [
-                inst
-                for inst in owned_installs
-                if inst.installation_id == installation_id
-            ]
-            if not owned_installs:
-                raise AppError(
-                    message="GitHub installation not found or not accessible by this user.",
-                    code="github_installation_not_found",
-                    status_code=status.HTTP_404_NOT_FOUND,
-                )
-
-        if not owned_installs:
-            return []
-
+        """Fetch read-only repositories accessible to user for one verified installation."""
         client = await self._get_client()
-        items: list[GitHubRepositoryItem] = []
-        seen_repo_ids: set[int] = set()
+        collected: list[GitHubRepositoryItem] = []
+        seen_ids: set[int] = set()
 
-        for inst in owned_installs:
+        for remote_page in range(1, max_pages + 1):
             endpoint = (
                 f"{self._settings.github_api_base_url}"
-                f"/user/installations/{inst.installation_id}/repositories?per_page=100"
+                f"/user/installations/{installation.installation_id}/repositories"
+                f"?per_page=100&page={remote_page}"
             )
             try:
                 resp = await client.get(
@@ -929,33 +1003,261 @@ class GitHubService:
                     status_code=status.HTTP_502_BAD_GATEWAY,
                 )
 
-            repos = (resp.json() or {}).get("repositories") or []
+            body = resp.json() or {}
+            repos = body.get("repositories") or []
             for repo in repos:
                 repo_id = repo.get("id")
-                if not isinstance(repo_id, int) or repo_id in seen_repo_ids:
+                if not isinstance(repo_id, int) or repo_id in seen_ids:
                     continue
-                seen_repo_ids.add(repo_id)
+                seen_ids.add(repo_id)
                 owner_info = repo.get("owner") or {}
                 raw_perms = dict(repo.get("permissions") or {})
                 read_only_perms = {"pull": bool(raw_perms.get("pull", True))}
-                items.append(
+                collected.append(
                     GitHubRepositoryItem(
                         github_repo_id=repo_id,
                         name=str(repo.get("name") or ""),
                         full_name=str(repo.get("full_name") or ""),
-                        owner_login=str(owner_info.get("login") or inst.account_login),
+                        owner_login=str(
+                            owner_info.get("login") or installation.account_login
+                        ),
                         is_private=bool(repo.get("private", False)),
                         default_branch=repo.get("default_branch"),
                         html_url=str(repo.get("html_url") or ""),
                         description=repo.get("description"),
                         language=repo.get("language"),
-                        installation_id=inst.installation_id,
+                        installation_id=installation.installation_id,
                         permissions=read_only_perms,
                     )
                 )
 
+            total_count = body.get("total_count")
+            if len(repos) < 100 or (
+                isinstance(total_count, int) and len(collected) >= total_count
+            ):
+                break
+
+        return collected
+
+    async def list_accessible_repositories_paginated(
+        self,
+        db: Session,
+        user: User,
+        *,
+        installation_id: int | None = None,
+        q: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[GitHubRepositoryItem], int]:
+        """List, filter, and paginate read-only repositories across verified installations."""
+        self._require_configured()
+        connection = self._get_user_connection_or_error(db, user.id)
+        user_token = self.decrypt_token(connection.encrypted_access_token)
+
+        owned_installs = await self.get_user_installations(db, user, refresh=False)
+        if not owned_installs:
+            owned_installs = await self.get_user_installations(db, user, refresh=True)
+
+        if installation_id is not None:
+            owned_installs = [
+                inst
+                for inst in owned_installs
+                if inst.installation_id == installation_id
+            ]
+            if not owned_installs:
+                raise AppError(
+                    message="GitHub installation not found or not accessible by this user.",
+                    code="github_installation_not_found",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+
+        if not owned_installs:
+            return [], 0
+
+        items: list[GitHubRepositoryItem] = []
+        seen_repo_ids: set[int] = set()
+        for inst in owned_installs:
+            inst_repos = await self._fetch_installation_repositories_live(
+                user_token=user_token,
+                installation=inst,
+            )
+            for item in inst_repos:
+                if item.github_repo_id not in seen_repo_ids:
+                    seen_repo_ids.add(item.github_repo_id)
+                    items.append(item)
+
+        query_text = q.strip().lower() if q and q.strip() else None
+        if query_text:
+            items = [
+                item
+                for item in items
+                if query_text in item.full_name.lower()
+                or query_text in item.name.lower()
+                or (item.description and query_text in item.description.lower())
+                or (item.language and query_text in item.language.lower())
+            ]
+
         items.sort(key=lambda r: r.full_name.lower())
+        total = len(items)
+        start = (page - 1) * page_size
+        end = start + page_size
+        return items[start:end], total
+
+    async def list_accessible_repositories(
+        self,
+        db: Session,
+        user: User,
+        *,
+        installation_id: int | None = None,
+    ) -> list[GitHubRepositoryItem]:
+        """List read-only repositories accessible across the user's verified installations."""
+        items, _ = await self.list_accessible_repositories_paginated(
+            db,
+            user,
+            installation_id=installation_id,
+            page=1,
+            page_size=500,
+        )
         return items
+
+    def get_project_repository_link(
+        self,
+        db: Session,
+        user: User,
+        project_id: str,
+    ) -> GitHubRepositoryLink | None:
+        """Return the owned project's linked GitHub repository, or None if unlinked."""
+        get_owned_project_or_404(db, project_id, user.id)
+        return db.scalar(
+            select(GitHubRepositoryLink).where(
+                GitHubRepositoryLink.project_id == project_id,
+                GitHubRepositoryLink.owner_id == user.id,
+            )
+        )
+
+    async def link_project_repository(
+        self,
+        db: Session,
+        user: User,
+        *,
+        project_id: str,
+        installation_id: int,
+        github_repo_id: int,
+    ) -> GitHubRepositoryLink:
+        """Verify ownership + live GitHub repo access, then atomically link to project."""
+        self._require_configured()
+        project = get_owned_project_or_404(db, project_id, user.id)
+
+        existing_for_project = db.scalar(
+            select(GitHubRepositoryLink).where(
+                GitHubRepositoryLink.project_id == project.id
+            )
+        )
+        if existing_for_project is not None:
+            raise AppError(
+                message=(
+                    f"Project is already linked to '{existing_for_project.full_name}'. "
+                    "Unlink the current repository before linking a new one."
+                ),
+                code="project_already_linked",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        existing_for_repo = db.scalar(
+            select(GitHubRepositoryLink).where(
+                GitHubRepositoryLink.owner_id == user.id,
+                GitHubRepositoryLink.github_repo_id == github_repo_id,
+            )
+        )
+        if existing_for_repo is not None:
+            raise AppError(
+                message=(
+                    f"Repository '{existing_for_repo.full_name}' is already linked "
+                    "to another project in your workspace."
+                ),
+                code="repository_already_linked",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        connection = self._get_user_connection_or_error(db, user.id)
+        user_token = self.decrypt_token(connection.encrypted_access_token)
+
+        owned_inst = db.scalar(
+            select(GitHubInstallation).where(
+                GitHubInstallation.owner_id == user.id,
+                GitHubInstallation.installation_id == installation_id,
+            )
+        )
+        if owned_inst is None:
+            raise AppError(
+                message="GitHub installation not found or not accessible by this user.",
+                code="github_installation_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        # Verify live against GitHub that the user + installation actually have read access.
+        live_repos = await self._fetch_installation_repositories_live(
+            user_token=user_token,
+            installation=owned_inst,
+        )
+        matched_repo = next(
+            (r for r in live_repos if r.github_repo_id == github_repo_id),
+            None,
+        )
+        if matched_repo is None:
+            raise AppError(
+                message="GitHub repository not found or not authorized under this installation.",
+                code="github_repository_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        link = GitHubRepositoryLink(
+            project_id=project.id,
+            owner_id=user.id,
+            installation_record_id=owned_inst.id,
+            installation_id=owned_inst.installation_id,
+            github_repo_id=matched_repo.github_repo_id,
+            full_name=matched_repo.full_name,
+            default_branch=matched_repo.default_branch,
+            is_private=matched_repo.is_private,
+            index_status="never_indexed",
+        )
+        db.add(link)
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise AppError(
+                message="Repository link conflicts with an existing link for this project or repository.",
+                code="repository_link_conflict",
+                status_code=status.HTTP_409_CONFLICT,
+            ) from exc
+
+        db.refresh(link)
+        return link
+
+    def unlink_project_repository(
+        self,
+        db: Session,
+        user: User,
+        project_id: str,
+    ) -> None:
+        """Delete only the GitHubRepositoryLink record without modifying project/memories."""
+        get_owned_project_or_404(db, project_id, user.id)
+        link = db.scalar(
+            select(GitHubRepositoryLink).where(
+                GitHubRepositoryLink.project_id == project_id,
+                GitHubRepositoryLink.owner_id == user.id,
+            )
+        )
+        if link is None:
+            raise AppError(
+                message="No GitHub repository is linked to this project.",
+                code="github_link_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+        db.delete(link)
+        db.commit()
 
     def disconnect_user(self, db: Session, user: User) -> tuple[int, int]:
         """Remove stored GitHub OAuth credentials, installations, and repo links for user."""

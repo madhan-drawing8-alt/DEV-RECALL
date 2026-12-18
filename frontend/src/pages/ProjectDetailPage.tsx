@@ -4,14 +4,22 @@ import {
   BrainCircuit,
   Calendar,
   ExternalLink,
+  FolderGit2,
+  GitBranch,
+  Link2,
+  Link2Off,
+  Lock,
   Pencil,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Trash2,
+  Unlock,
 } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ExperienceDetailModal } from "../components/experiences/ExperienceDetailModal";
 import { ExperienceFormModal } from "../components/experiences/ExperienceFormModal";
+import { GitHubRepositoryPickerModal } from "../components/github/GitHubRepositoryPickerModal";
 import { ProjectFormModal } from "../components/projects/ProjectFormModal";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import {
@@ -29,7 +37,9 @@ import {
   deleteProject,
   fetchExperiences,
   fetchProject,
+  linkProjectRepository,
   syncExperience,
+  unlinkProjectRepository,
   updateExperience,
   updateProject,
 } from "../services/api";
@@ -37,6 +47,7 @@ import type {
   Experience,
   ExperiencePayload,
   ExperienceType,
+  GitHubRepositoryItem,
   Project,
   ProjectPayload,
 } from "../types/api";
@@ -70,6 +81,10 @@ export function ProjectDetailPage() {
   const [deletingExp, setDeletingExp] = useState<Experience | null>(null);
   const [isDeletingExp, setIsDeletingExp] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+
+  const [repoPickerOpen, setRepoPickerOpen] = useState(false);
+  const [unlinkDialogOpen, setUnlinkDialogOpen] = useState(false);
+  const [isUnlinkingRepo, setIsUnlinkingRepo] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!projectId) {
@@ -186,6 +201,44 @@ export function ProjectDetailPage() {
       );
     } finally {
       setSyncingId(null);
+    }
+  };
+
+  const handleLinkRepository = async (repo: GitHubRepositoryItem) => {
+    if (!project) {
+      return;
+    }
+    const link = await linkProjectRepository(project.id, {
+      installation_id: repo.installation_id,
+      github_repo_id: repo.github_repo_id,
+    });
+    setProject((prev) => (prev ? { ...prev, github_link: link } : prev));
+    showToast(`Linked ${link.full_name} to "${project.name}".`, "success");
+  };
+
+  const handleUnlinkRepository = async () => {
+    if (!project || !project.github_link) {
+      return;
+    }
+    setIsUnlinkingRepo(true);
+    try {
+      const removedName = project.github_link.full_name;
+      await unlinkProjectRepository(project.id);
+      setProject((prev) => (prev ? { ...prev, github_link: null } : prev));
+      setUnlinkDialogOpen(false);
+      showToast(
+        `Unlinked ${removedName}. Project experiences and Hindsight memories were preserved.`,
+        "success",
+      );
+    } catch (error) {
+      showToast(
+        error instanceof Error
+          ? error.message
+          : "Failed to unlink GitHub repository.",
+        "error",
+      );
+    } finally {
+      setIsUnlinkingRepo(false);
     }
   };
 
@@ -313,6 +366,102 @@ export function ProjectDetailPage() {
               Created {formatDate(project.created_at)}
             </span>
             <span>Updated {formatDate(project.updated_at)}</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <FolderGit2 className="h-4 w-4 text-indigo-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">
+                Linked GitHub Repository
+              </h2>
+              {project.github_link ? (
+                <StatusBadge variant="success">Read-Only Linked</StatusBadge>
+              ) : (
+                <StatusBadge variant="neutral">Not Linked</StatusBadge>
+              )}
+            </div>
+
+            {project.github_link ? (
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={`https://github.com/${project.github_link.full_name}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 font-mono text-sm font-medium text-indigo-300 hover:text-indigo-200"
+                  >
+                    {project.github_link.full_name}
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                  <StatusBadge
+                    variant={
+                      project.github_link.is_private ? "warning" : "neutral"
+                    }
+                  >
+                    {project.github_link.is_private ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Lock className="h-3 w-3" />
+                        Private
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1">
+                        <Unlock className="h-3 w-3" />
+                        Public
+                      </span>
+                    )}
+                  </StatusBadge>
+                  {project.github_link.default_branch ? (
+                    <span className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                      <GitBranch className="h-3 w-3 text-zinc-500" />
+                      {project.github_link.default_branch}
+                    </span>
+                  ) : null}
+                  <span className="inline-flex items-center gap-1 rounded border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300">
+                    <ShieldCheck className="h-3 w-3" />
+                    Pull Only
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-400">
+                  Installation #{project.github_link.installation_id} · Index
+                  status:{" "}
+                  <span className="font-mono text-zinc-300">
+                    {project.github_link.index_status}
+                  </span>{" "}
+                  · Linked {formatDate(project.github_link.created_at)}
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-400">
+                Attach one authorized read-only GitHub repository to enable
+                repository exploration and code intelligence for this project.
+              </p>
+            )}
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {project.github_link ? (
+              <button
+                type="button"
+                onClick={() => setUnlinkDialogOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+              >
+                <Link2Off className="h-3.5 w-3.5" />
+                Unlink Repository
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setRepoPickerOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/90 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                Link GitHub Repository
+              </button>
+            )}
           </div>
         </div>
       </section>
@@ -519,6 +668,29 @@ export function ProjectDetailPage() {
         isSubmitting={isDeletingExp}
         onConfirm={() => void handleDeleteExperience()}
         onCancel={() => setDeletingExp(null)}
+      />
+
+      <GitHubRepositoryPickerModal
+        open={repoPickerOpen}
+        projectName={project.name}
+        linkedRepoId={project.github_link?.github_repo_id ?? null}
+        onSelect={handleLinkRepository}
+        onClose={() => setRepoPickerOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={unlinkDialogOpen}
+        title="Unlink GitHub Repository"
+        description={
+          project.github_link
+            ? `Unlink "${project.github_link.full_name}" from "${project.name}"? Your project, engineering experiences, and Hindsight memories will remain intact.`
+            : ""
+        }
+        confirmLabel="Unlink Repository"
+        submittingLabel="Unlinking..."
+        isSubmitting={isUnlinkingRepo}
+        onConfirm={() => void handleUnlinkRepository()}
+        onCancel={() => setUnlinkDialogOpen(false)}
       />
     </div>
   );

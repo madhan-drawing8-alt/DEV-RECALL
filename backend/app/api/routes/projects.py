@@ -12,6 +12,7 @@ from app.api.serializers import get_owned_project_or_404, serialize_project
 from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.experience import EngineeringExperience
+from app.models.github import GitHubRepositoryLink
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.project import (
@@ -77,6 +78,29 @@ def _project_experience_count(db: Session, project_id: str) -> int:
     )
 
 
+def _github_links_by_project(
+    db: Session, project_ids: list[str]
+) -> dict[str, GitHubRepositoryLink]:
+    if not project_ids:
+        return {}
+    links = db.scalars(
+        select(GitHubRepositoryLink).where(
+            GitHubRepositoryLink.project_id.in_(project_ids)
+        )
+    ).all()
+    return {link.project_id: link for link in links}
+
+
+def _project_github_link(
+    db: Session, project_id: str
+) -> GitHubRepositoryLink | None:
+    return db.scalar(
+        select(GitHubRepositoryLink).where(
+            GitHubRepositoryLink.project_id == project_id
+        )
+    )
+
+
 @router.get(
     "",
     response_model=PaginatedProjectsResponse,
@@ -100,8 +124,13 @@ def list_projects(
         .limit(page_size)
     ).all()
 
-    counts = _experience_counts_by_project(db, [p.id for p in projects])
-    items = [serialize_project(p, counts.get(p.id, 0)) for p in projects]
+    project_ids = [p.id for p in projects]
+    counts = _experience_counts_by_project(db, project_ids)
+    links = _github_links_by_project(db, project_ids)
+    items = [
+        serialize_project(p, counts.get(p.id, 0), links.get(p.id))
+        for p in projects
+    ]
 
     return PaginatedProjectsResponse(
         items=items,
@@ -159,7 +188,9 @@ def get_project(
     """Fetch a project owned by the authenticated user."""
     project = get_owned_project_or_404(db, project_id, current_user.id)
     return serialize_project(
-        project, experience_count=_project_experience_count(db, project.id)
+        project,
+        experience_count=_project_experience_count(db, project.id),
+        github_link=_project_github_link(db, project.id),
     )
 
 
@@ -200,7 +231,9 @@ async def update_project(
         await hindsight_service.ensure_project_bank(project, current_user.id)
 
     return serialize_project(
-        project, experience_count=_project_experience_count(db, project.id)
+        project,
+        experience_count=_project_experience_count(db, project.id),
+        github_link=_project_github_link(db, project.id),
     )
 
 
@@ -226,7 +259,9 @@ async def sync_project_bank(
 
     await hindsight_service.ensure_project_bank(project, current_user.id)
     return serialize_project(
-        project, experience_count=_project_experience_count(db, project.id)
+        project,
+        experience_count=_project_experience_count(db, project.id),
+        github_link=_project_github_link(db, project.id),
     )
 
 
