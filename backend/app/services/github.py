@@ -1,0 +1,988 @@
+"""Secure GitHub App integration service (RS256 JWT, Fernet tokens, OAuth & read-only repos)."""
+
+import asyncio
+import logging
+import re
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlencode
+
+import httpx
+import jwt
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import status
+from jwt import ExpiredSignatureError, InvalidTokenError
+from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import AppError
+from app.models.github import (
+    GitHubConnection,
+    GitHubInstallation,
+    GitHubOAuthState,
+    GitHubRepositoryLink,
+)
+from app.models.user import User
+from app.schemas.github import GitHubInstallationResponse, GitHubRepositoryItem
+
+logger = logging.getLogger(__name__)
+
+GITHUB_API_VERSION = "2022-11-28"
+TOKEN_REDACT_PATTERN = re.compile(
+    r"(?:Bearer\s+[A-Za-z0-9._\-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class GitHubConfigStatus:
+    """Non-secret configuration status for GitHub App integration."""
+
+    enabled: bool
+    configured: bool
+    status: Literal["ready", "unconfigured", "disabled"]
+    missing_config: list[str] = field(default_factory=list)
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _parse_github_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = f"{cleaned[:-1]}+00:00"
+    try:
+        return _normalize_utc(datetime.fromisoformat(cleaned))
+    except ValueError:
+        return None
+
+
+def _read_only_permissions_ok(permissions: dict[str, Any] | None) -> bool:
+    """Return True when installation repository permissions include no write/admin access."""
+    if not permissions:
+        return True
+    for val in permissions.values():
+        if str(val).strip().lower() in {"write", "admin"}:
+            return False
+    return True
+
+
+def serialize_installation(row: GitHubInstallation) -> GitHubInstallationResponse:
+    """Serialize a GitHubInstallation ORM record into its public schema."""
+    perms = {
+        str(k): str(v) for k, v in (row.permissions_json or {}).items() if v is not None
+    }
+    return GitHubInstallationResponse(
+        id=row.id,
+        installation_id=row.installation_id,
+        account_login=row.account_login,
+        account_type=row.account_type,
+        repository_selection=row.repository_selection,
+        permissions=perms,
+        read_only_verified=_read_only_permissions_ok(perms),
+        suspended_at=row.suspended_at,
+        last_synced_at=row.last_synced_at,
+    )
+
+
+class GitHubService:
+    """Manages GitHub App authentication, encrypted OAuth storage, and read-only discovery."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        http_client_factory: Callable[[Settings], httpx.AsyncClient] | None = None,
+    ) -> None:
+        self._settings = settings or get_settings()
+        self._http_client_factory = http_client_factory
+        self._client: httpx.AsyncClient | None = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def is_enabled(self) -> bool:
+        return self._settings.github_enabled
+
+    def _secret_value(self, secret: Any) -> str | None:
+        if secret is None:
+            return None
+        val = secret.get_secret_value().strip()
+        return val or None
+
+    def _sanitize_error(self, raw_error: str | Exception, *extra_secrets: str | None) -> str:
+        text = str(raw_error).strip() or type(raw_error).__name__
+        secrets_to_mask = [
+            self._secret_value(self._settings.github_client_secret),
+            self._secret_value(self._settings.github_app_private_key),
+            self._secret_value(self._settings.github_token_encryption_key),
+            *extra_secrets,
+        ]
+        for secret in secrets_to_mask:
+            if secret:
+                text = text.replace(secret, "[REDACTED]")
+        text = TOKEN_REDACT_PATTERN.sub("[REDACTED]", text)
+        return text[:300]
+
+    def _load_private_key_pem(self) -> str | None:
+        inline_key = self._secret_value(self._settings.github_app_private_key)
+        if inline_key:
+            return inline_key.replace("\\n", "\n")
+
+        key_path = self._settings.github_app_private_key_path
+        if key_path:
+            path_obj = Path(key_path)
+            if path_obj.is_file():
+                try:
+                    content = path_obj.read_text(encoding="utf-8").strip()
+                    return content or None
+                except OSError:
+                    return None
+        return None
+
+    def _build_fernet(self) -> Fernet | None:
+        key_val = self._secret_value(self._settings.github_token_encryption_key)
+        if not key_val:
+            return None
+        try:
+            return Fernet(key_val.encode("ascii"))
+        except (ValueError, TypeError):
+            return None
+
+    def get_config_status(self) -> GitHubConfigStatus:
+        """Evaluate non-secret GitHub App configuration completeness."""
+        missing: list[str] = []
+        if not self._settings.github_enabled:
+            missing.append("GITHUB_ENABLED=true")
+        if not self._settings.github_app_id:
+            missing.append("GITHUB_APP_ID")
+        if not self._settings.github_client_id:
+            missing.append("GITHUB_CLIENT_ID")
+        if not self._secret_value(self._settings.github_client_secret):
+            missing.append("GITHUB_CLIENT_SECRET")
+        if not self._load_private_key_pem():
+            missing.append("GITHUB_APP_PRIVATE_KEY (or valid GITHUB_APP_PRIVATE_KEY_PATH)")
+        if self._build_fernet() is None:
+            missing.append("GITHUB_TOKEN_ENCRYPTION_KEY (valid Fernet key)")
+
+        if not self._settings.github_enabled:
+            status_val: Literal["ready", "unconfigured", "disabled"] = "disabled"
+        elif missing:
+            status_val = "unconfigured"
+        else:
+            status_val = "ready"
+
+        return GitHubConfigStatus(
+            enabled=self._settings.github_enabled,
+            configured=not missing,
+            status=status_val,
+            missing_config=missing,
+        )
+
+    def _require_configured(self) -> None:
+        cfg = self.get_config_status()
+        if not cfg.configured:
+            raise AppError(
+                message=(
+                    "GitHub App integration is not ready. "
+                    f"Missing or invalid backend settings: {', '.join(cfg.missing_config)}."
+                ),
+                code="github_not_configured",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                details={"missing_config": cfg.missing_config},
+            )
+
+    def encrypt_token(self, plain_token: str) -> str:
+        """Encrypt a GitHub OAuth user token for at-rest SQLite storage."""
+        fernet = self._build_fernet()
+        if fernet is None:
+            raise AppError(
+                message="GITHUB_TOKEN_ENCRYPTION_KEY must be a valid Fernet key.",
+                code="github_not_configured",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        clean = plain_token.strip()
+        if not clean:
+            raise ValueError("Cannot encrypt an empty GitHub token.")
+        return fernet.encrypt(clean.encode("utf-8")).decode("ascii")
+
+    def decrypt_token(self, encrypted_token: str) -> str:
+        """Decrypt a stored GitHub OAuth token cleanly or ask user to reconnect."""
+        fernet = self._build_fernet()
+        if fernet is None:
+            raise AppError(
+                message="GITHUB_TOKEN_ENCRYPTION_KEY must be configured.",
+                code="github_not_configured",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        try:
+            return fernet.decrypt(encrypted_token.encode("ascii")).decode("utf-8")
+        except InvalidToken as exc:
+            raise AppError(
+                message="Stored GitHub OAuth token is invalid or encrypted with a rotated key. Reconnect GitHub.",
+                code="github_token_corrupted",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            ) from exc
+
+    def generate_app_jwt(self, ttl_seconds: int = 540) -> str:
+        """Sign an RS256 GitHub App JWT (max 10 minutes lifetime per GitHub spec)."""
+        self._require_configured()
+        private_key_pem = self._load_private_key_pem()
+        assert private_key_pem is not None
+
+        bounded_ttl = max(30, min(ttl_seconds, 600))
+        now = datetime.now(timezone.utc)
+        payload = {
+            "iat": int(now.timestamp()) - 60,
+            "exp": int(now.timestamp()) + bounded_ttl,
+            "iss": str(self._settings.github_app_id),
+        }
+        try:
+            return jwt.encode(payload, private_key_pem, algorithm="RS256")
+        except Exception as exc:
+            raise AppError(
+                message="Failed to sign GitHub App JWT with configured private key.",
+                code="github_not_configured",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            ) from exc
+
+    def create_oauth_state(self, db: Session, user_id: str) -> tuple[str, datetime]:
+        """Create an HMAC-signed OAuth state token backed by a one-time SQLite nonce."""
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(seconds=self._settings.github_state_ttl_seconds)
+        nonce = secrets.token_urlsafe(32)
+
+        db.add(
+            GitHubOAuthState(
+                id=nonce,
+                user_id=user_id,
+                expires_at=expires_at,
+            )
+        )
+        db.commit()
+
+        payload = {
+            "sub": user_id,
+            "jti": nonce,
+            "iat": int(now.timestamp()),
+            "exp": int(expires_at.timestamp()),
+            "typ": "github_oauth_state",
+        }
+        state_token = jwt.encode(
+            payload,
+            self._settings.jwt_secret_key,
+            algorithm="HS256",
+        )
+        return state_token, expires_at
+
+    def consume_oauth_state(
+        self,
+        db: Session,
+        state_token: str,
+        *,
+        expected_user_id: str | None = None,
+    ) -> User:
+        """Validate HMAC signature, user binding, expiry, and consume one-time nonce."""
+        if not state_token or not state_token.strip():
+            raise AppError(
+                message="Missing OAuth state parameter.",
+                code="missing_oauth_state",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            payload = jwt.decode(
+                state_token.strip(),
+                self._settings.jwt_secret_key,
+                algorithms=["HS256"],
+            )
+        except ExpiredSignatureError as exc:
+            raise AppError(
+                message="OAuth state has expired. Start GitHub connection again.",
+                code="oauth_state_expired",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            ) from exc
+        except InvalidTokenError as exc:
+            raise AppError(
+                message="Invalid OAuth state signature.",
+                code="invalid_oauth_state",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            ) from exc
+
+        if payload.get("typ") != "github_oauth_state":
+            raise AppError(
+                message="Invalid OAuth state token type.",
+                code="invalid_oauth_state",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        state_user_id = str(payload.get("sub") or "").strip()
+        nonce = str(payload.get("jti") or "").strip()
+        if not state_user_id or not nonce:
+            raise AppError(
+                message="Malformed OAuth state claims.",
+                code="invalid_oauth_state",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if expected_user_id is not None and state_user_id != expected_user_id:
+            raise AppError(
+                message="OAuth state belongs to a different DEVRECALL user.",
+                code="oauth_state_user_mismatch",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        state_row = db.get(GitHubOAuthState, nonce)
+        if state_row is None or state_row.user_id != state_user_id:
+            raise AppError(
+                message="Unknown OAuth state nonce.",
+                code="invalid_oauth_state",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        now = datetime.now(timezone.utc)
+        if _normalize_utc(state_row.expires_at) < now:
+            raise AppError(
+                message="OAuth state nonce has expired.",
+                code="oauth_state_expired",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if state_row.used_at is not None:
+            raise AppError(
+                message="OAuth state has already been used.",
+                code="oauth_state_replayed",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        result = db.execute(
+            update(GitHubOAuthState)
+            .where(
+                GitHubOAuthState.id == nonce,
+                GitHubOAuthState.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+        db.commit()
+        if result.rowcount != 1:
+            raise AppError(
+                message="OAuth state has already been consumed.",
+                code="oauth_state_replayed",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = db.get(User, state_user_id)
+        if user is None or not user.is_active:
+            raise AppError(
+                message="Associated DEVRECALL user account is inactive or unavailable.",
+                code="inactive_user",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
+        return user
+
+    def build_connect_urls(
+        self, db: Session, user_id: str
+    ) -> tuple[str, str | None, datetime]:
+        """Build the GitHub OAuth authorize URL and optional App install URL."""
+        self._require_configured()
+        state_token, expires_at = self.create_oauth_state(db, user_id)
+
+        query = urlencode(
+            {
+                "client_id": self._settings.github_client_id or "",
+                "redirect_uri": self._settings.github_oauth_redirect_uri,
+                "state": state_token,
+            }
+        )
+        authorize_url = f"{self._settings.github_web_base_url}/login/oauth/authorize?{query}"
+
+        install_url = (
+            f"{self._settings.github_web_base_url}/apps/{self._settings.github_app_slug}/installations/new"
+            if self._settings.github_app_slug
+            else None
+        )
+        return authorize_url, install_url, expires_at
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        if self._client is not None:
+            return self._client
+
+        async with self._lock:
+            if self._client is None:
+                if self._http_client_factory is not None:
+                    self._client = self._http_client_factory(self._settings)
+                else:
+                    self._client = httpx.AsyncClient(
+                        timeout=self._settings.github_request_timeout_seconds,
+                        headers={
+                            "User-Agent": f"devrecall-backend/{self._settings.app_version}",
+                        },
+                    )
+        return self._client
+
+    async def aclose(self) -> None:
+        """Close the underlying shared httpx.AsyncClient cleanly."""
+        async with self._lock:
+            client = self._client
+            self._client = None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception as exc:
+                logger.warning(
+                    "Error closing GitHub HTTP client: %s",
+                    self._sanitize_error(exc),
+                )
+
+    async def exchange_code_for_user_token(
+        self, code: str
+    ) -> tuple[str, str, datetime | None]:
+        """Exchange a GitHub OAuth callback code for a user-to-server access token."""
+        self._require_configured()
+        clean_code = code.strip()
+        if not clean_code:
+            raise AppError(
+                message="Missing OAuth authorization code.",
+                code="missing_oauth_code",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        client_secret = self._secret_value(self._settings.github_client_secret)
+        assert client_secret is not None
+
+        endpoint = f"{self._settings.github_web_base_url}/login/oauth/access_token"
+        payload = {
+            "client_id": self._settings.github_client_id,
+            "client_secret": client_secret,
+            "code": clean_code,
+            "redirect_uri": self._settings.github_oauth_redirect_uri,
+        }
+
+        try:
+            client = await self._get_client()
+            resp = await client.post(
+                endpoint,
+                json=payload,
+                headers={"Accept": "application/json"},
+            )
+        except httpx.HTTPError as exc:
+            err = self._sanitize_error(exc, clean_code)
+            raise AppError(
+                message=f"Failed to contact GitHub OAuth token endpoint: {err}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            ) from exc
+
+        if resp.status_code >= 400:
+            detail = self._sanitize_error(resp.text, clean_code)
+            raise AppError(
+                message=f"GitHub OAuth exchange failed (HTTP {resp.status_code}): {detail}",
+                code="github_oauth_failed",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        body = resp.json()
+        if body.get("error"):
+            desc = body.get("error_description") or body.get("error")
+            raise AppError(
+                message=f"GitHub rejected OAuth code: {self._sanitize_error(str(desc), clean_code)}",
+                code="github_oauth_rejected",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        access_token = str(body.get("access_token") or "").strip()
+        if not access_token:
+            raise AppError(
+                message="GitHub OAuth response did not contain an access token.",
+                code="github_oauth_failed",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        token_type = str(body.get("token_type") or "bearer").strip() or "bearer"
+        expires_in = body.get("expires_in")
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(seconds=int(expires_in))
+            if isinstance(expires_in, (int, float)) and expires_in > 0
+            else None
+        )
+        return access_token, token_type, expires_at
+
+    async def fetch_github_user(self, user_access_token: str) -> dict[str, Any]:
+        """Retrieve authenticated GitHub user identity using their OAuth token."""
+        endpoint = f"{self._settings.github_api_base_url}/user"
+        try:
+            client = await self._get_client()
+            resp = await client.get(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {user_access_token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                },
+            )
+        except httpx.HTTPError as exc:
+            err = self._sanitize_error(exc, user_access_token)
+            raise AppError(
+                message=f"Failed to retrieve GitHub user profile: {err}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            ) from exc
+
+        if resp.status_code == 401:
+            raise AppError(
+                message="GitHub user OAuth token was rejected or revoked.",
+                code="github_token_unauthorized",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
+        if resp.status_code >= 400:
+            detail = self._sanitize_error(resp.text, user_access_token)
+            raise AppError(
+                message=f"GitHub user lookup failed (HTTP {resp.status_code}): {detail}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        data = resp.json()
+        if not data.get("id") or not data.get("login"):
+            raise AppError(
+                message="GitHub user response lacked expected id/login fields.",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+        return data
+
+    async def fetch_user_installations(
+        self, user_access_token: str
+    ) -> list[dict[str, Any]]:
+        """List App installations strictly accessible to this GitHub user."""
+        endpoint = f"{self._settings.github_api_base_url}/user/installations?per_page=100"
+        try:
+            client = await self._get_client()
+            resp = await client.get(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {user_access_token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                },
+            )
+        except httpx.HTTPError as exc:
+            err = self._sanitize_error(exc, user_access_token)
+            raise AppError(
+                message=f"Failed to query GitHub user installations: {err}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            ) from exc
+
+        if resp.status_code == 401:
+            raise AppError(
+                message="GitHub OAuth token expired or revoked. Please reconnect GitHub.",
+                code="github_token_unauthorized",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
+        if resp.status_code >= 400:
+            detail = self._sanitize_error(resp.text, user_access_token)
+            raise AppError(
+                message=f"GitHub installation lookup failed (HTTP {resp.status_code}): {detail}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        body = resp.json()
+        return list(body.get("installations") or [])
+
+    def _upsert_user_installations(
+        self,
+        db: Session,
+        *,
+        connection: GitHubConnection,
+        owner_id: str,
+        remote_installations: list[dict[str, Any]],
+    ) -> list[GitHubInstallation]:
+        """Synchronize verified GitHub installations owned by this user in SQLite."""
+        now = datetime.now(timezone.utc)
+        existing_rows = db.scalars(
+            select(GitHubInstallation).where(
+                GitHubInstallation.owner_id == owner_id
+            )
+        ).all()
+        by_inst_id = {row.installation_id: row for row in existing_rows}
+        seen_ids: set[int] = set()
+        synced: list[GitHubInstallation] = []
+
+        for item in remote_installations:
+            inst_id_raw = item.get("id")
+            if not isinstance(inst_id_raw, int):
+                continue
+            seen_ids.add(inst_id_raw)
+            account = item.get("account") or {}
+            account_login = str(account.get("login") or "unknown")
+            account_type = str(account.get("type") or "User")
+            repo_selection = str(item.get("repository_selection") or "selected")
+            permissions = dict(item.get("permissions") or {})
+            suspended_at = _parse_github_datetime(item.get("suspended_at"))
+
+            row = by_inst_id.get(inst_id_raw)
+            if row is None:
+                row = GitHubInstallation(
+                    connection_id=connection.id,
+                    owner_id=owner_id,
+                    installation_id=inst_id_raw,
+                    account_login=account_login,
+                    account_type=account_type,
+                    repository_selection=repo_selection,
+                    permissions_json=permissions,
+                    suspended_at=suspended_at,
+                    last_synced_at=now,
+                )
+            else:
+                row.connection_id = connection.id
+                row.account_login = account_login
+                row.account_type = account_type
+                row.repository_selection = repo_selection
+                row.permissions_json = permissions
+                row.suspended_at = suspended_at
+                row.last_synced_at = now
+            db.add(row)
+            synced.append(row)
+
+        # Remove stale installations no longer accessible to this GitHub user.
+        for old_inst_id, old_row in by_inst_id.items():
+            if old_inst_id not in seen_ids:
+                db.delete(old_row)
+
+        db.commit()
+        for row in synced:
+            db.refresh(row)
+        synced.sort(key=lambda r: (r.account_login.lower(), r.installation_id))
+        return synced
+
+    async def complete_oauth_callback(
+        self,
+        db: Session,
+        *,
+        code: str,
+        state: str,
+        expected_user_id: str | None = None,
+    ) -> tuple[GitHubConnection, list[GitHubInstallation]]:
+        """Verify state, exchange code, fetch GitHub user + installations, and store encrypted token."""
+        self._require_configured()
+        user = self.consume_oauth_state(
+            db, state, expected_user_id=expected_user_id
+        )
+
+        access_token, token_type, expires_at = await self.exchange_code_for_user_token(
+            code
+        )
+        gh_user = await self.fetch_github_user(access_token)
+        remote_installs = await self.fetch_user_installations(access_token)
+
+        encrypted_token = self.encrypt_token(access_token)
+        now = datetime.now(timezone.utc)
+        gh_user_id = str(gh_user["id"])
+        gh_login = str(gh_user["login"])
+        gh_avatar = gh_user.get("avatar_url")
+
+        connection = db.scalar(
+            select(GitHubConnection).where(GitHubConnection.user_id == user.id)
+        )
+        if connection is None:
+            connection = GitHubConnection(
+                user_id=user.id,
+                github_user_id=gh_user_id,
+                github_login=gh_login,
+                github_avatar_url=str(gh_avatar) if gh_avatar else None,
+                encrypted_access_token=encrypted_token,
+                token_type=token_type,
+                token_expires_at=expires_at,
+                last_verified_at=now,
+            )
+        else:
+            connection.github_user_id = gh_user_id
+            connection.github_login = gh_login
+            connection.github_avatar_url = str(gh_avatar) if gh_avatar else None
+            connection.encrypted_access_token = encrypted_token
+            connection.token_type = token_type
+            connection.token_expires_at = expires_at
+            connection.last_verified_at = now
+
+        user.external_identity_id = f"github:{gh_user_id}"
+        db.add(user)
+        db.add(connection)
+        db.commit()
+        db.refresh(connection)
+
+        installations = self._upsert_user_installations(
+            db,
+            connection=connection,
+            owner_id=user.id,
+            remote_installations=remote_installs,
+        )
+        return connection, installations
+
+    def _get_user_connection_or_error(
+        self, db: Session, user_id: str
+    ) -> GitHubConnection:
+        connection = db.scalar(
+            select(GitHubConnection).where(GitHubConnection.user_id == user_id)
+        )
+        if connection is None:
+            raise AppError(
+                message="GitHub account is not connected for this user.",
+                code="github_not_connected",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        return connection
+
+    async def get_user_installations(
+        self,
+        db: Session,
+        user: User,
+        *,
+        refresh: bool = False,
+    ) -> list[GitHubInstallation]:
+        """Return verified GitHub App installations belonging to the current user."""
+        connection = db.scalar(
+            select(GitHubConnection).where(GitHubConnection.user_id == user.id)
+        )
+        if connection is None:
+            return []
+
+        if refresh:
+            self._require_configured()
+            user_token = self.decrypt_token(connection.encrypted_access_token)
+            remote_installs = await self.fetch_user_installations(user_token)
+            connection.last_verified_at = datetime.now(timezone.utc)
+            db.add(connection)
+            db.commit()
+            return self._upsert_user_installations(
+                db,
+                connection=connection,
+                owner_id=user.id,
+                remote_installations=remote_installs,
+            )
+
+        rows = db.scalars(
+            select(GitHubInstallation)
+            .where(GitHubInstallation.owner_id == user.id)
+            .order_by(GitHubInstallation.account_login.asc())
+        ).all()
+        return list(rows)
+
+    async def create_ephemeral_installation_token(
+        self,
+        db: Session,
+        user: User,
+        installation_id: int,
+    ) -> tuple[str, datetime | None]:
+        """Mint a read-only installation access token in memory after ownership check."""
+        self._require_configured()
+        connection = self._get_user_connection_or_error(db, user.id)
+        owned_inst = db.scalar(
+            select(GitHubInstallation).where(
+                GitHubInstallation.owner_id == user.id,
+                GitHubInstallation.installation_id == installation_id,
+            )
+        )
+        if owned_inst is None:
+            raise AppError(
+                message="GitHub installation not found or not accessible by this user.",
+                code="github_installation_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        # Cross-verify live against GitHub that the user's OAuth token still owns this installation.
+        user_token = self.decrypt_token(connection.encrypted_access_token)
+        remote_installs = await self.fetch_user_installations(user_token)
+        synced = self._upsert_user_installations(
+            db,
+            connection=connection,
+            owner_id=user.id,
+            remote_installations=remote_installs,
+        )
+        if not any(item.installation_id == installation_id for item in synced):
+            raise AppError(
+                message="GitHub installation access is no longer authorized for your account.",
+                code="github_installation_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        app_jwt = self.generate_app_jwt()
+        endpoint = f"{self._settings.github_api_base_url}/app/installations/{installation_id}/access_tokens"
+        try:
+            client = await self._get_client()
+            resp = await client.post(
+                endpoint,
+                json={"permissions": {"contents": "read", "metadata": "read"}},
+                headers={
+                    "Authorization": f"Bearer {app_jwt}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                },
+            )
+        except httpx.HTTPError as exc:
+            err = self._sanitize_error(exc, app_jwt)
+            raise AppError(
+                message=f"Failed to mint GitHub installation token: {err}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            ) from exc
+
+        if resp.status_code >= 400:
+            detail = self._sanitize_error(resp.text, app_jwt)
+            raise AppError(
+                message=f"GitHub installation token request failed (HTTP {resp.status_code}): {detail}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        body = resp.json()
+        inst_token = str(body.get("token") or "").strip()
+        if not inst_token:
+            raise AppError(
+                message="GitHub did not return an installation access token.",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+        expires_at = _parse_github_datetime(body.get("expires_at"))
+        return inst_token, expires_at
+
+    async def list_accessible_repositories(
+        self,
+        db: Session,
+        user: User,
+        *,
+        installation_id: int | None = None,
+    ) -> list[GitHubRepositoryItem]:
+        """List read-only repositories accessible across the user's verified installations."""
+        self._require_configured()
+        connection = self._get_user_connection_or_error(db, user.id)
+        user_token = self.decrypt_token(connection.encrypted_access_token)
+
+        owned_installs = await self.get_user_installations(db, user, refresh=False)
+        if not owned_installs:
+            owned_installs = await self.get_user_installations(db, user, refresh=True)
+
+        if installation_id is not None:
+            owned_installs = [
+                inst
+                for inst in owned_installs
+                if inst.installation_id == installation_id
+            ]
+            if not owned_installs:
+                raise AppError(
+                    message="GitHub installation not found or not accessible by this user.",
+                    code="github_installation_not_found",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+
+        if not owned_installs:
+            return []
+
+        client = await self._get_client()
+        items: list[GitHubRepositoryItem] = []
+        seen_repo_ids: set[int] = set()
+
+        for inst in owned_installs:
+            endpoint = (
+                f"{self._settings.github_api_base_url}"
+                f"/user/installations/{inst.installation_id}/repositories?per_page=100"
+            )
+            try:
+                resp = await client.get(
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {user_token}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                    },
+                )
+            except httpx.HTTPError as exc:
+                err = self._sanitize_error(exc, user_token)
+                raise AppError(
+                    message=f"Failed to list GitHub installation repositories: {err}",
+                    code="github_upstream_error",
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                ) from exc
+
+            if resp.status_code == 401:
+                raise AppError(
+                    message="GitHub OAuth token expired or revoked. Please reconnect GitHub.",
+                    code="github_token_unauthorized",
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                )
+            if resp.status_code >= 400:
+                detail = self._sanitize_error(resp.text, user_token)
+                raise AppError(
+                    message=f"GitHub repository listing failed (HTTP {resp.status_code}): {detail}",
+                    code="github_upstream_error",
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                )
+
+            repos = (resp.json() or {}).get("repositories") or []
+            for repo in repos:
+                repo_id = repo.get("id")
+                if not isinstance(repo_id, int) or repo_id in seen_repo_ids:
+                    continue
+                seen_repo_ids.add(repo_id)
+                owner_info = repo.get("owner") or {}
+                raw_perms = dict(repo.get("permissions") or {})
+                read_only_perms = {"pull": bool(raw_perms.get("pull", True))}
+                items.append(
+                    GitHubRepositoryItem(
+                        github_repo_id=repo_id,
+                        name=str(repo.get("name") or ""),
+                        full_name=str(repo.get("full_name") or ""),
+                        owner_login=str(owner_info.get("login") or inst.account_login),
+                        is_private=bool(repo.get("private", False)),
+                        default_branch=repo.get("default_branch"),
+                        html_url=str(repo.get("html_url") or ""),
+                        description=repo.get("description"),
+                        language=repo.get("language"),
+                        installation_id=inst.installation_id,
+                        permissions=read_only_perms,
+                    )
+                )
+
+        items.sort(key=lambda r: r.full_name.lower())
+        return items
+
+    def disconnect_user(self, db: Session, user: User) -> tuple[int, int]:
+        """Remove stored GitHub OAuth credentials, installations, and repo links for user."""
+        removed_links = (
+            db.execute(
+                delete(GitHubRepositoryLink).where(
+                    GitHubRepositoryLink.owner_id == user.id
+                )
+            ).rowcount
+            or 0
+        )
+        removed_installs = (
+            db.execute(
+                delete(GitHubInstallation).where(
+                    GitHubInstallation.owner_id == user.id
+                )
+            ).rowcount
+            or 0
+        )
+        db.execute(
+            delete(GitHubOAuthState).where(GitHubOAuthState.user_id == user.id)
+        )
+        db.execute(
+            delete(GitHubConnection).where(GitHubConnection.user_id == user.id)
+        )
+        if user.external_identity_id and user.external_identity_id.startswith("github:"):
+            user.external_identity_id = None
+            db.add(user)
+        db.commit()
+        return int(removed_installs), int(removed_links)

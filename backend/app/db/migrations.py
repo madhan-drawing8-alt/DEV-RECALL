@@ -111,6 +111,32 @@ def run_migrations(engine: Engine) -> None:
                 ),
             ),
         ),
+        (
+            "0009_ensure_github_indexes",
+            lambda conn: (
+                _create_index_if_table_exists(
+                    conn, "github_oauth_states", "ix_github_oauth_states_user_id", "user_id"
+                ),
+                _create_index_if_table_exists(
+                    conn, "github_connections", "ix_github_connections_user_id", "user_id"
+                ),
+                _create_index_if_table_exists(
+                    conn, "github_installations", "ix_github_installations_owner_id", "owner_id"
+                ),
+                _create_index_if_table_exists(
+                    conn,
+                    "github_repository_links",
+                    "ix_github_repository_links_owner_id",
+                    "owner_id",
+                ),
+                _create_index_if_table_exists(
+                    conn,
+                    "github_repository_links",
+                    "ix_github_repository_links_project_id",
+                    "project_id",
+                ),
+            ),
+        ),
     ]
 
     with engine.begin() as conn:

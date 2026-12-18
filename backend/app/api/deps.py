@@ -4,6 +4,7 @@ from fastapi import Request
 
 from app.core.config import get_settings
 from app.services.agent import AgentService
+from app.services.github import GitHubService
 from app.services.hindsight import HindsightService
 from app.services.llm import LLMProvider, OpenAICompatibleLLMProvider
 
@@ -32,3 +33,12 @@ def get_agent_service(request: Request) -> AgentService:
         hindsight_service=get_hindsight_service(request),
         llm_provider=get_llm_provider(request),
     )
+
+
+def get_github_service(request: Request) -> GitHubService:
+    """Return the application-scoped GitHubService instance."""
+    service = getattr(request.app.state, "github_service", None)
+    if service is None:
+        service = GitHubService(settings=get_settings())
+        request.app.state.github_service = service
+    return service

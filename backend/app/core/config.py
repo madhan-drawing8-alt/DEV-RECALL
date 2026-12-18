@@ -50,6 +50,21 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.2
     llm_max_tokens: int = 1600
 
+    # GitHub App integration settings (read-only repository access, backend-only).
+    github_enabled: bool = False
+    github_app_id: str | None = None
+    github_app_slug: str | None = None
+    github_client_id: str | None = None
+    github_client_secret: SecretStr | None = None
+    github_app_private_key: SecretStr | None = None
+    github_app_private_key_path: str | None = None
+    github_token_encryption_key: SecretStr | None = None
+    github_oauth_redirect_uri: str = "http://127.0.0.1:8000/api/github/callback"
+    github_api_base_url: str = "https://api.github.com"
+    github_web_base_url: str = "https://github.com"
+    github_state_ttl_seconds: int = 600
+    github_request_timeout_seconds: float = 15.0
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
@@ -161,6 +176,71 @@ class Settings(BaseSettings):
         """Keep response token budget bounded."""
         if value < 128 or value > 16384:
             raise ValueError("LLM_MAX_TOKENS must be between 128 and 16384.")
+        return value
+
+    @field_validator(
+        "github_app_id",
+        "github_app_slug",
+        "github_client_id",
+        "github_app_private_key_path",
+        mode="before",
+    )
+    @classmethod
+    def normalize_optional_github_str(cls, value: object) -> str | None:
+        """Normalize blank optional GitHub config strings to None."""
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @field_validator(
+        "github_client_secret",
+        "github_app_private_key",
+        "github_token_encryption_key",
+        mode="before",
+    )
+    @classmethod
+    def normalize_optional_github_secret(
+        cls, value: SecretStr | str | None
+    ) -> SecretStr | str | None:
+        """Treat blank GitHub secret strings as None."""
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @field_validator(
+        "github_oauth_redirect_uri",
+        "github_api_base_url",
+        "github_web_base_url",
+    )
+    @classmethod
+    def validate_github_urls(cls, value: str) -> str:
+        """Validate that configured GitHub URLs use http:// or https://."""
+        cleaned = value.strip().rstrip("/")
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("GitHub URL settings must be valid http:// or https:// URLs.")
+        return cleaned
+
+    @field_validator("github_state_ttl_seconds")
+    @classmethod
+    def validate_github_state_ttl(cls, value: int) -> int:
+        """Bound OAuth state lifetime between 60 seconds and 1 hour."""
+        if value < 60 or value > 3600:
+            raise ValueError(
+                "GITHUB_STATE_TTL_SECONDS must be between 60 and 3600 seconds."
+            )
+        return value
+
+    @field_validator("github_request_timeout_seconds")
+    @classmethod
+    def validate_github_timeout(cls, value: float) -> float:
+        """Keep GitHub HTTP timeout in a safe positive range."""
+        if value <= 0 or value > 120:
+            raise ValueError(
+                "GITHUB_REQUEST_TIMEOUT_SECONDS must be greater than 0 and at most 120."
+            )
         return value
 
 
