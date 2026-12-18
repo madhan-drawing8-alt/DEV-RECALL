@@ -391,3 +391,50 @@ export interface ProjectGitHubLink {
   created_at: string;
   updated_at: string;
 }
+
+export interface GitHubBranchItem {
+  name: string;
+  commit_sha: string;
+  protected: boolean;
+}
+
+export interface GitHubBranchesResponse {
+  default_branch: string | null;
+  items: GitHubBranchItem[];
+}
+
+export interface GitHubTreeEntry {
+  name: string;
+  path: string;
+  entry_type: string;
+  size: number;
+  sha: string;
+  html_url: string | null;
+}
+
+export interface GitHubTreeResponse {
+  project_id: string;
+  full_name: string;
+  ref: string;
+  path: string;
+  items: GitHubTreeEntry[];
+}
+
+export interface GitHubFileResponse {
+  project_id: string;
+  full_name: string;
+  ref: string;
+  path: string;
+  name: string;
+  sha: string;
+  size: number;
+  encoding: string | null;
+  language: string | null;
+  is_binary: boolean;
+  is_too_large: boolean;
+  viewable: boolean;
+  unsupported_reason: string | null;
+  content: string | null;
+  line_count: number;
+  html_url: string | null;
+}

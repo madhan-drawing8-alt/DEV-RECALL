@@ -39,6 +39,79 @@ class FakeGitHubTransport:
 
     def __init__(self) -> None:
         self.revoked_tokens: set[str] = set()
+        self.rate_limited_paths: set[str] = set()
+        self.branches_by_repo: dict[str, list[dict[str, Any]]] = {
+            "alice-octocat/payment-service": [
+                {"name": "main", "commit": {"sha": "abc1111"}, "protected": True},
+                {"name": "feat/webhook", "commit": {"sha": "def2222"}, "protected": False},
+            ]
+        }
+        self.contents_by_repo: dict[tuple[str, str, str], Any] = {
+            ("alice-octocat/payment-service", "main", ""): [
+                {"name": "README.md", "path": "README.md", "type": "file", "size": 24, "sha": "sha_readme", "html_url": "https://github.com/alice-octocat/payment-service/blob/main/README.md"},
+                {"name": "src", "path": "src", "type": "dir", "size": 0, "sha": "sha_src", "html_url": "https://github.com/alice-octocat/payment-service/tree/main/src"},
+                {"name": "logo.png", "path": "logo.png", "type": "file", "size": 128, "sha": "sha_logo"},
+                {"name": "huge.log", "path": "huge.log", "type": "file", "size": 900_000, "sha": "sha_huge"},
+            ],
+            ("alice-octocat/payment-service", "main", "src"): [
+                {"name": "retry.py", "path": "src/retry.py", "type": "file", "size": 45, "sha": "sha_retry"},
+                {"name": "raw_blob.dat", "path": "src/raw_blob.dat", "type": "file", "size": 12, "sha": "sha_raw"},
+                {"name": "vendor_sub", "path": "src/vendor_sub", "type": "submodule", "size": 0, "sha": "sha_sub"},
+            ],
+            ("alice-octocat/payment-service", "main", "README.md"): {
+                "name": "README.md",
+                "path": "README.md",
+                "type": "file",
+                "size": 24,
+                "sha": "sha_readme",
+                "encoding": "base64",
+                "content": "IyBQYXltZW50IFNlcnZpY2UK",  # "# Payment Service\n"
+                "html_url": "https://github.com/alice-octocat/payment-service/blob/main/README.md",
+            },
+            ("alice-octocat/payment-service", "main", "src/retry.py"): {
+                "name": "retry.py",
+                "path": "src/retry.py",
+                "type": "file",
+                "size": 43,
+                "sha": "sha_retry",
+                "encoding": "base64",
+                "content": "ZGVmIHJldHJ5X2NoYXJnZSgpOgogICAgcmV0dXJuIFRydWUK",
+                "html_url": "https://github.com/alice-octocat/payment-service/blob/main/src/retry.py",
+            },
+            ("alice-octocat/payment-service", "main", "logo.png"): {
+                "name": "logo.png",
+                "path": "logo.png",
+                "type": "file",
+                "size": 128,
+                "sha": "sha_logo",
+                "encoding": "base64",
+                "content": "iVBORw0KGgo=",
+            },
+            ("alice-octocat/payment-service", "main", "huge.log"): {
+                "name": "huge.log",
+                "path": "huge.log",
+                "type": "file",
+                "size": 900_000,
+                "sha": "sha_huge",
+                "encoding": "none",
+            },
+            ("alice-octocat/payment-service", "main", "src/raw_blob.dat"): {
+                "name": "raw_blob.dat",
+                "path": "src/raw_blob.dat",
+                "type": "file",
+                "size": 8,
+                "sha": "sha_raw",
+                "encoding": "base64",
+                "content": "QUJDAAECAw==",  # contains \x00 NUL byte
+            },
+            ("alice-octocat/payment-service", "main", "src/vendor_sub"): {
+                "name": "vendor_sub",
+                "path": "src/vendor_sub",
+                "type": "submodule",
+                "size": 0,
+                "sha": "sha_sub",
+            },
+        }
         self.users_by_token: dict[str, dict[str, Any]] = {
             "ghu_alice_secret_token_999": {
                 "id": 1001,
@@ -154,6 +227,41 @@ class FakeGitHubTransport:
                     "repositories": all_repos[start : start + per_page],
                 },
             )
+
+        if path.startswith("/app/installations/") and path.endswith("/access_tokens"):
+            return httpx.Response(
+                201,
+                json={
+                    "token": "ghs_mock_inst_secret_501",
+                    "expires_at": "2026-12-31T23:59:59Z",
+                },
+            )
+
+        if any(path.startswith(prefix) for prefix in self.rate_limited_paths):
+            return httpx.Response(
+                429,
+                headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1893456000"},
+                json={"message": "API rate limit exceeded"},
+            )
+
+        if path.startswith("/repos/") and path.endswith("/branches"):
+            parts = path.split("/")
+            full_name = f"{parts[2]}/{parts[3]}"
+            if full_name not in self.branches_by_repo:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json=self.branches_by_repo[full_name])
+
+        if path.startswith("/repos/") and "/contents" in path:
+            parts = path.split("/")
+            # /repos/{owner}/{repo}/contents[/sub/path]
+            full_name = f"{parts[2]}/{parts[3]}"
+            sub_path = "/".join(parts[5:]) if len(parts) > 5 else ""
+            qs = parse_qs(request.url.query.decode("utf-8"))
+            ref = qs.get("ref", ["main"])[0]
+            key = (full_name, ref, sub_path)
+            if key not in self.contents_by_repo:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json=self.contents_by_repo[key])
 
         return httpx.Response(404, json={"message": "Unhandled mock route"})
 
@@ -825,5 +933,257 @@ def test_oauth_callback_browser_redirects_cancellation_and_origin_safety(
             json_cancel = client.get("/api/github/callback?error=access_denied")
             assert json_cancel.status_code == 400
             assert json_cancel.json()["error"]["code"] == "github_oauth_cancelled"
+    finally:
+        engine.dispose()
+
+
+def _connect_and_link_alice_repo(
+    client: TestClient,
+    *,
+    email: str = "alice_exp@devrecall.local",
+    username: str = "alice_exp",
+) -> tuple[str, str]:
+    token_a, _ = _register(client, email, username)
+    proj = client.post(
+        "/api/projects",
+        headers=_headers(token_a),
+        json={"name": "Explorer Repo Project", "technologies": ["Python"]},
+    ).json()
+    auth_url = client.get("/api/github/connect-url", headers=_headers(token_a)).json()[
+        "authorize_url"
+    ]
+    state = parse_qs(urlparse(auth_url).query)["state"][0]
+    assert client.get(f"/api/github/callback?code=code_alice&state={state}").status_code == 200
+    link = client.post(
+        f"/api/projects/{proj['id']}/github/link",
+        headers=_headers(token_a),
+        json={"installation_id": 501, "github_repo_id": 8801},
+    )
+    assert link.status_code == 201
+    return token_a, proj["id"]
+
+
+def test_repository_explorer_branches_tree_and_source_viewer(
+    tmp_path: Path,
+) -> None:
+    priv_pem = _generate_priv_pem()
+    fernet_key = Fernet.generate_key().decode("ascii")
+    client, engine, TestingSessionLocal = _build_client(
+        tmp_path,
+        github_enabled=True,
+        priv_pem=priv_pem,
+        fernet_key=fernet_key,
+    )
+    try:
+        with client:
+            token_a, project_id = _connect_and_link_alice_repo(client)
+
+            branches_resp = client.get(
+                f"/api/projects/{project_id}/github/branches",
+                headers=_headers(token_a),
+            )
+            assert branches_resp.status_code == 200
+            branches_body = branches_resp.json()
+            assert branches_body["default_branch"] == "main"
+            assert [b["name"] for b in branches_body["items"]] == ["main", "feat/webhook"]
+
+            root_tree = client.get(
+                f"/api/projects/{project_id}/github/tree",
+                headers=_headers(token_a),
+            )
+            assert root_tree.status_code == 200
+            tree_body = root_tree.json()
+            assert tree_body["full_name"] == "alice-octocat/payment-service"
+            assert tree_body["ref"] == "main"
+            # Directories sort before files alphabetically.
+            assert tree_body["items"][0]["entry_type"] == "dir"
+            assert tree_body["items"][0]["name"] == "src"
+            assert [e["name"] for e in tree_body["items"]] == [
+                "src",
+                "huge.log",
+                "logo.png",
+                "README.md",
+            ]
+
+            sub_tree = client.get(
+                f"/api/projects/{project_id}/github/tree?path=src&ref=main",
+                headers=_headers(token_a),
+            )
+            assert sub_tree.status_code == 200
+            assert [e["path"] for e in sub_tree.json()["items"]] == [
+                "src/raw_blob.dat",
+                "src/retry.py",
+                "src/vendor_sub",
+            ]
+
+            file_resp = client.get(
+                f"/api/projects/{project_id}/github/file?path=src/retry.py&ref=main",
+                headers=_headers(token_a),
+            )
+            assert file_resp.status_code == 200
+            file_body = file_resp.json()
+            assert file_body["viewable"] is True
+            assert file_body["language"] == "python"
+            assert file_body["is_binary"] is False
+            assert file_body["is_too_large"] is False
+            assert file_body["line_count"] == 2
+            assert "def retry_charge():" in file_body["content"]
+            assert "ghs_mock_inst_secret_501" not in file_resp.text
+            assert "ghu_alice_secret_token_999" not in file_resp.text
+
+            # Installation access token remains ephemeral (never persisted in SQLite).
+            with TestingSessionLocal() as db:
+                row_dump = str(
+                    db.execute(
+                        select(
+                            GitHubConnection.encrypted_access_token,
+                        )
+                    ).all()
+                )
+                assert "ghs_mock_inst_secret_501" not in row_dump
+    finally:
+        engine.dispose()
+
+
+def test_repository_explorer_safeguards_binary_large_traversal_and_rate_limit(
+    tmp_path: Path,
+) -> None:
+    priv_pem = _generate_priv_pem()
+    fernet_key = Fernet.generate_key().decode("ascii")
+    transport = FakeGitHubTransport()
+    client, engine, _ = _build_client(
+        tmp_path,
+        github_enabled=True,
+        priv_pem=priv_pem,
+        fernet_key=fernet_key,
+        transport=transport,
+    )
+    try:
+        with client:
+            token_a, project_id = _connect_and_link_alice_repo(
+                client, email="alice_safe@devrecall.local", username="alice_safe"
+            )
+
+            # Path traversal and bad ref rejected cleanly with 400.
+            assert (
+                client.get(
+                    f"/api/projects/{project_id}/github/tree?path=../secrets",
+                    headers=_headers(token_a),
+                ).status_code
+                == 400
+            )
+            assert (
+                client.get(
+                    f"/api/projects/{project_id}/github/file?path=../../etc/passwd",
+                    headers=_headers(token_a),
+                ).status_code
+                == 400
+            )
+            assert (
+                client.get(
+                    f"/api/projects/{project_id}/github/tree?ref=main..evil",
+                    headers=_headers(token_a),
+                ).status_code
+                == 400
+            )
+
+            # Binary extension safeguard.
+            png_resp = client.get(
+                f"/api/projects/{project_id}/github/file?path=logo.png",
+                headers=_headers(token_a),
+            )
+            assert png_resp.status_code == 200
+            assert png_resp.json()["viewable"] is False
+            assert png_resp.json()["is_binary"] is True
+            assert png_resp.json()["content"] is None
+
+            # Binary content (NUL bytes) safeguard.
+            nul_resp = client.get(
+                f"/api/projects/{project_id}/github/file?path=src/raw_blob.dat",
+                headers=_headers(token_a),
+            )
+            assert nul_resp.status_code == 200
+            assert nul_resp.json()["viewable"] is False
+            assert nul_resp.json()["is_binary"] is True
+            assert nul_resp.json()["content"] is None
+
+            # Large file (>512 KB) safeguard.
+            huge_resp = client.get(
+                f"/api/projects/{project_id}/github/file?path=huge.log",
+                headers=_headers(token_a),
+            )
+            assert huge_resp.status_code == 200
+            assert huge_resp.json()["viewable"] is False
+            assert huge_resp.json()["is_too_large"] is True
+            assert huge_resp.json()["content"] is None
+
+            # Unsupported entry type (submodule).
+            sub_resp = client.get(
+                f"/api/projects/{project_id}/github/file?path=src/vendor_sub",
+                headers=_headers(token_a),
+            )
+            assert sub_resp.status_code == 200
+            assert sub_resp.json()["viewable"] is False
+            assert "submodule" in (sub_resp.json()["unsupported_reason"] or "")
+
+            # Calling tree on a file path fails cleanly with 400.
+            not_dir = client.get(
+                f"/api/projects/{project_id}/github/tree?path=README.md",
+                headers=_headers(token_a),
+            )
+            assert not_dir.status_code == 400
+            assert not_dir.json()["error"]["code"] == "path_is_not_directory"
+
+            # GitHub API rate limit returns clean 429 github_rate_limited.
+            transport.rate_limited_paths.add("/repos/alice-octocat/payment-service/contents")
+            rate_resp = client.get(
+                f"/api/projects/{project_id}/github/tree",
+                headers=_headers(token_a),
+            )
+            assert rate_resp.status_code == 429
+            assert rate_resp.json()["error"]["code"] == "github_rate_limited"
+    finally:
+        engine.dispose()
+
+
+def test_repository_explorer_ownership_isolation_and_unlinked_project(
+    tmp_path: Path,
+) -> None:
+    priv_pem = _generate_priv_pem()
+    fernet_key = Fernet.generate_key().decode("ascii")
+    client, engine, _ = _build_client(
+        tmp_path,
+        github_enabled=True,
+        priv_pem=priv_pem,
+        fernet_key=fernet_key,
+    )
+    try:
+        with client:
+            token_a, project_a = _connect_and_link_alice_repo(
+                client, email="alice_iso@devrecall.local", username="alice_iso"
+            )
+            token_b, _ = _register(client, "bob_iso@devrecall.local", "bob_iso")
+            unlinked_proj = client.post(
+                "/api/projects",
+                headers=_headers(token_a),
+                json={"name": "Unlinked Project"},
+            ).json()
+
+            # Unlinked project returns 404 github_link_not_found.
+            assert (
+                client.get(
+                    f"/api/projects/{unlinked_proj['id']}/github/tree",
+                    headers=_headers(token_a),
+                ).status_code
+                == 404
+            )
+
+            # Bob cannot explore Alice's linked repository.
+            for suffix in ("branches", "tree", "file?path=README.md"):
+                resp = client.get(
+                    f"/api/projects/{project_a}/github/{suffix}",
+                    headers=_headers(token_b),
+                )
+                assert resp.status_code == 404
     finally:
         engine.dispose()

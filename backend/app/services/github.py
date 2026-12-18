@@ -1,6 +1,7 @@
 """Secure GitHub App integration service (RS256 JWT, Fernet tokens, OAuth & read-only repos)."""
 
 import asyncio
+import base64
 import logging
 import re
 import secrets
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 import jwt
@@ -31,14 +32,73 @@ from app.models.github import (
 )
 from app.models.user import User
 from app.schemas.github import (
+    GitHubBranchItem,
+    GitHubFileResponse,
     GitHubInstallationResponse,
     GitHubRepositoryItem,
+    GitHubTreeEntry,
     ProjectGitHubLinkResponse,
 )
 
 logger = logging.getLogger(__name__)
 
 GITHUB_API_VERSION = "2022-11-28"
+MAX_EXPLORER_FILE_BYTES = 512 * 1024  # 512 KB safe read-only preview cap
+
+BINARY_EXTENSIONS = frozenset(
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff",
+        ".pdf", ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+        ".exe", ".dll", ".so", ".dylib", ".node", ".bin", ".dat", ".o", ".a",
+        ".lib", ".class", ".jar", ".war", ".pyc", ".pyo", ".wasm",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
+        ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".mov", ".avi", ".mkv", ".webm",
+        ".db", ".sqlite", ".sqlite3", ".parquet", ".feather", ".pickle", ".pkl",
+    }
+)
+
+EXTENSION_LANGUAGES = {
+    ".py": "python",
+    ".ts": "typescript",
+    ".tsx": "tsx",
+    ".js": "javascript",
+    ".jsx": "jsx",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".json": "json",
+    ".md": "markdown",
+    ".mdx": "markdown",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".toml": "toml",
+    ".ini": "ini",
+    ".cfg": "ini",
+    ".env": "dotenv",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".ps1": "powershell",
+    ".sql": "sql",
+    ".html": "html",
+    ".htm": "html",
+    ".css": "css",
+    ".scss": "scss",
+    ".svg": "svg",
+    ".xml": "xml",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".cs": "csharp",
+    ".cpp": "cpp",
+    ".c": "c",
+    ".h": "c",
+    ".hpp": "cpp",
+    ".rb": "ruby",
+    ".php": "php",
+    ".txt": "text",
+    ".gitignore": "text",
+    ".dockerignore": "text",
+}
 TOKEN_REDACT_PATTERN = re.compile(
     r"(?:Bearer\s+[A-Za-z0-9._\-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)",
     re.IGNORECASE,
@@ -1288,3 +1348,516 @@ class GitHubService:
             db.add(user)
         db.commit()
         return int(removed_installs), int(removed_links)
+
+    @staticmethod
+    def _sanitize_repo_path(path: str | None, *, allow_empty: bool = True) -> str:
+        raw = (path or "").strip()
+        if "\x00" in raw or "\\" in raw:
+            raise AppError(
+                message="Repository path contains invalid characters.",
+                code="invalid_repository_path",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        normalized = raw.strip("/")
+        if not normalized:
+            if allow_empty:
+                return ""
+            raise AppError(
+                message="Repository file path is required.",
+                code="invalid_repository_path",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        segments = [seg for seg in normalized.split("/") if seg]
+        if any(seg in {".", ".."} for seg in segments):
+            raise AppError(
+                message="Path traversal segments are not allowed.",
+                code="invalid_repository_path",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        return "/".join(segments)
+
+    @staticmethod
+    def _sanitize_git_ref(ref: str | None, default_branch: str | None) -> str:
+        chosen = (ref or default_branch or "HEAD").strip()
+        if (
+            not chosen
+            or len(chosen) > 200
+            or any(c.isspace() for c in chosen)
+            or ".." in chosen
+            or any(bad in chosen for bad in ("?", "#", "\\", "\x00"))
+        ):
+            raise AppError(
+                message="Invalid repository branch or ref name.",
+                code="invalid_git_ref",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        return chosen
+
+    @staticmethod
+    def _detect_language(path: str) -> str | None:
+        lower_name = path.rsplit("/", 1)[-1].lower()
+        if lower_name in {"dockerfile", "makefile", "procfile"}:
+            return lower_name
+        suffix = Path(lower_name).suffix
+        if suffix in EXTENSION_LANGUAGES:
+            return EXTENSION_LANGUAGES[suffix]
+        if lower_name.startswith(".") and lower_name in EXTENSION_LANGUAGES:
+            return EXTENSION_LANGUAGES[lower_name]
+        return None
+
+    def _raise_for_github_api_error(
+        self,
+        resp: httpx.Response,
+        *,
+        secret_token: str,
+        action_label: str,
+        not_found_message: str = "Requested repository resource was not found on GitHub.",
+    ) -> None:
+        if resp.status_code < 400:
+            return
+
+        remaining = resp.headers.get("X-RateLimit-Remaining")
+        reset_header = resp.headers.get("X-RateLimit-Reset")
+        body_lower = resp.text.lower()
+        if resp.status_code in {403, 429} and (
+            remaining == "0" or "rate limit" in body_lower
+        ):
+            reset_hint = ""
+            if reset_header and reset_header.isdigit():
+                reset_dt = datetime.fromtimestamp(int(reset_header), tz=timezone.utc)
+                reset_hint = f" Resets at {reset_dt.strftime('%Y-%m-%d %H:%M:%S UTC')}."
+            raise AppError(
+                message=f"GitHub API rate limit exceeded while {action_label}.{reset_hint}",
+                code="github_rate_limited",
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        if resp.status_code == 401:
+            raise AppError(
+                message="GitHub authorization expired or was revoked. Please reconnect GitHub.",
+                code="github_token_unauthorized",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        if resp.status_code == 403:
+            raise AppError(
+                message=f"GitHub denied read-only access while {action_label}.",
+                code="github_access_forbidden",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        if resp.status_code == 404:
+            raise AppError(
+                message=not_found_message,
+                code="github_resource_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        detail = self._sanitize_error(resp.text, secret_token)
+        raise AppError(
+            message=f"GitHub API failed while {action_label} (HTTP {resp.status_code}): {detail}",
+            code="github_upstream_error",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    def _get_owned_project_link_or_error(
+        self, db: Session, user: User, project_id: str
+    ) -> GitHubRepositoryLink:
+        link = self.get_project_repository_link(db, user, project_id)
+        if link is None:
+            raise AppError(
+                message="No GitHub repository is linked to this project.",
+                code="github_link_not_found",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+        return link
+
+    async def get_project_repository_branches(
+        self,
+        db: Session,
+        user: User,
+        *,
+        project_id: str,
+    ) -> tuple[str | None, list[GitHubBranchItem]]:
+        """List branches on an owned project's linked GitHub repository."""
+        self._require_configured()
+        link = self._get_owned_project_link_or_error(db, user, project_id)
+        inst_token, _ = await self.create_ephemeral_installation_token(
+            db, user, link.installation_id
+        )
+
+        endpoint = (
+            f"{self._settings.github_api_base_url}"
+            f"/repos/{link.full_name}/branches?per_page=100"
+        )
+        try:
+            client = await self._get_client()
+            resp = await client.get(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {inst_token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                },
+            )
+        except httpx.HTTPError as exc:
+            err = self._sanitize_error(exc, inst_token)
+            raise AppError(
+                message=f"Failed to list repository branches: {err}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            ) from exc
+
+        self._raise_for_github_api_error(
+            resp,
+            secret_token=inst_token,
+            action_label="listing repository branches",
+            not_found_message=f"Repository '{link.full_name}' was not found on GitHub.",
+        )
+
+        rows = resp.json() or []
+        branches = [
+            GitHubBranchItem(
+                name=str(item.get("name") or ""),
+                commit_sha=str((item.get("commit") or {}).get("sha") or ""),
+                protected=bool(item.get("protected", False)),
+            )
+            for item in rows
+            if item.get("name")
+        ]
+        branches.sort(
+            key=lambda b: (0 if b.name == link.default_branch else 1, b.name.lower())
+        )
+        return link.default_branch, branches
+
+    async def get_project_repository_tree(
+        self,
+        db: Session,
+        user: User,
+        *,
+        project_id: str,
+        path: str = "",
+        ref: str | None = None,
+    ) -> tuple[GitHubRepositoryLink, str, str, list[GitHubTreeEntry]]:
+        """Browse a directory inside an owned project's linked repository."""
+        self._require_configured()
+        link = self._get_owned_project_link_or_error(db, user, project_id)
+        clean_path = self._sanitize_repo_path(path, allow_empty=True)
+        resolved_ref = self._sanitize_git_ref(ref, link.default_branch)
+
+        inst_token, _ = await self.create_ephemeral_installation_token(
+            db, user, link.installation_id
+        )
+        encoded_path = f"/{quote(clean_path, safe='/')}" if clean_path else ""
+        endpoint = (
+            f"{self._settings.github_api_base_url}"
+            f"/repos/{link.full_name}/contents{encoded_path}"
+            f"?ref={quote(resolved_ref, safe='')}"
+        )
+        try:
+            client = await self._get_client()
+            resp = await client.get(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {inst_token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                },
+            )
+        except httpx.HTTPError as exc:
+            err = self._sanitize_error(exc, inst_token)
+            raise AppError(
+                message=f"Failed to load repository directory: {err}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            ) from exc
+
+        self._raise_for_github_api_error(
+            resp,
+            secret_token=inst_token,
+            action_label="loading repository contents",
+            not_found_message=f"Path '{clean_path or '/'}' was not found at ref '{resolved_ref}'.",
+        )
+
+        payload = resp.json()
+        if isinstance(payload, dict):
+            raise AppError(
+                message=f"Path '{clean_path}' points to a file rather than a directory.",
+                code="path_is_not_directory",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(payload, list):
+            raise AppError(
+                message="Unexpected response format from GitHub contents API.",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        entries = [
+            GitHubTreeEntry(
+                name=str(item.get("name") or ""),
+                path=str(item.get("path") or ""),
+                entry_type=str(item.get("type") or "file"),
+                size=int(item.get("size") or 0),
+                sha=str(item.get("sha") or ""),
+                html_url=item.get("html_url"),
+            )
+            for item in payload
+            if item.get("name") and item.get("path")
+        ]
+        entries.sort(
+            key=lambda e: (0 if e.entry_type == "dir" else 1, e.name.lower())
+        )
+        return link, resolved_ref, clean_path, entries
+
+    async def get_project_repository_file(
+        self,
+        db: Session,
+        user: User,
+        *,
+        project_id: str,
+        path: str,
+        ref: str | None = None,
+    ) -> GitHubFileResponse:
+        """Read-only source file viewer with large-file and binary-file safeguards."""
+        self._require_configured()
+        link = self._get_owned_project_link_or_error(db, user, project_id)
+        clean_path = self._sanitize_repo_path(path, allow_empty=False)
+        resolved_ref = self._sanitize_git_ref(ref, link.default_branch)
+
+        inst_token, _ = await self.create_ephemeral_installation_token(
+            db, user, link.installation_id
+        )
+        endpoint = (
+            f"{self._settings.github_api_base_url}"
+            f"/repos/{link.full_name}/contents/{quote(clean_path, safe='/')}"
+            f"?ref={quote(resolved_ref, safe='')}"
+        )
+        try:
+            client = await self._get_client()
+            resp = await client.get(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {inst_token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                },
+            )
+        except httpx.HTTPError as exc:
+            err = self._sanitize_error(exc, inst_token)
+            raise AppError(
+                message=f"Failed to load repository file: {err}",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            ) from exc
+
+        self._raise_for_github_api_error(
+            resp,
+            secret_token=inst_token,
+            action_label="loading repository file",
+            not_found_message=f"File '{clean_path}' was not found at ref '{resolved_ref}'.",
+        )
+
+        payload = resp.json()
+        if isinstance(payload, list):
+            raise AppError(
+                message=f"Path '{clean_path}' is a directory. Use directory browsing instead.",
+                code="path_is_directory",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(payload, dict):
+            raise AppError(
+                message="Unexpected file response format from GitHub contents API.",
+                code="github_upstream_error",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        entry_type = str(payload.get("type") or "file")
+        file_name = str(payload.get("name") or clean_path.rsplit("/", 1)[-1])
+        file_sha = str(payload.get("sha") or "")
+        file_size = int(payload.get("size") or 0)
+        encoding = payload.get("encoding")
+        html_url = payload.get("html_url")
+        language = self._detect_language(clean_path)
+
+        if entry_type != "file":
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=file_size,
+                encoding=encoding,
+                language=language,
+                viewable=False,
+                unsupported_reason=f"Unsupported repository entry type '{entry_type}'. Only regular files can be previewed.",
+                html_url=html_url,
+            )
+
+        suffix = Path(file_name.lower()).suffix
+        if suffix in BINARY_EXTENSIONS:
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=file_size,
+                encoding=encoding,
+                language=None,
+                is_binary=True,
+                viewable=False,
+                unsupported_reason=f"Binary file format ({suffix}) cannot be rendered as source text.",
+                html_url=html_url,
+            )
+
+        if file_size > MAX_EXPLORER_FILE_BYTES or encoding == "none":
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=file_size,
+                encoding=encoding,
+                language=language,
+                is_too_large=True,
+                viewable=False,
+                unsupported_reason=(
+                    f"File size ({file_size:,} bytes) exceeds the "
+                    f"{MAX_EXPLORER_FILE_BYTES // 1024} KB read-only preview limit."
+                ),
+                html_url=html_url,
+            )
+
+        raw_content = payload.get("content")
+        if raw_content is None:
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=file_size,
+                encoding=encoding,
+                language=language,
+                viewable=False,
+                unsupported_reason="GitHub did not include inline text content for this file.",
+                html_url=html_url,
+            )
+
+        if encoding not in {None, "base64"}:
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=file_size,
+                encoding=str(encoding),
+                language=language,
+                viewable=False,
+                unsupported_reason=f"Unsupported content encoding '{encoding}'.",
+                html_url=html_url,
+            )
+
+        try:
+            decoded_bytes = base64.b64decode(raw_content, validate=False)
+        except Exception:
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=file_size,
+                encoding=encoding,
+                language=language,
+                is_binary=True,
+                viewable=False,
+                unsupported_reason="File payload could not be decoded safely.",
+                html_url=html_url,
+            )
+
+        if len(decoded_bytes) > MAX_EXPLORER_FILE_BYTES:
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=len(decoded_bytes),
+                encoding=encoding,
+                language=language,
+                is_too_large=True,
+                viewable=False,
+                unsupported_reason=(
+                    f"Decoded file size ({len(decoded_bytes):,} bytes) exceeds the "
+                    f"{MAX_EXPLORER_FILE_BYTES // 1024} KB preview limit."
+                ),
+                html_url=html_url,
+            )
+
+        if b"\x00" in decoded_bytes:
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=file_size,
+                encoding=encoding,
+                language=None,
+                is_binary=True,
+                viewable=False,
+                unsupported_reason="Binary content detected (NUL bytes present).",
+                html_url=html_url,
+            )
+
+        try:
+            text_content = decoded_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return GitHubFileResponse(
+                project_id=link.project_id,
+                full_name=link.full_name,
+                ref=resolved_ref,
+                path=clean_path,
+                name=file_name,
+                sha=file_sha,
+                size=file_size,
+                encoding=encoding,
+                language=None,
+                is_binary=True,
+                viewable=False,
+                unsupported_reason="Non-UTF-8 or binary file cannot be displayed cleanly as text.",
+                html_url=html_url,
+            )
+
+        line_count = text_content.count("\n") + (1 if text_content and not text_content.endswith("\n") else 0)
+        return GitHubFileResponse(
+            project_id=link.project_id,
+            full_name=link.full_name,
+            ref=resolved_ref,
+            path=clean_path,
+            name=file_name,
+            sha=file_sha,
+            size=file_size,
+            encoding=encoding,
+            language=language,
+            is_binary=False,
+            is_too_large=False,
+            viewable=True,
+            unsupported_reason=None,
+            content=text_content,
+            line_count=line_count,
+            html_url=html_url,
+        )

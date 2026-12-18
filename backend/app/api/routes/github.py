@@ -20,12 +20,15 @@ from app.models.github import (
 )
 from app.models.user import User
 from app.schemas.github import (
+    GitHubBranchesResponse,
     GitHubCallbackResponse,
     GitHubConnectUrlResponse,
     GitHubDisconnectResponse,
+    GitHubFileResponse,
     GitHubInstallationsResponse,
     GitHubRepositoriesResponse,
     GitHubStatusResponse,
+    GitHubTreeResponse,
     ProjectGitHubLinkCreate,
     ProjectGitHubLinkResponse,
 )
@@ -385,3 +388,85 @@ def unlink_project_github_repository(
     """Remove only the GitHubRepositoryLink while preserving project and memories."""
     github_service.unlink_project_repository(db, current_user, project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@project_github_router.get(
+    "/{project_id}/github/branches",
+    response_model=GitHubBranchesResponse,
+    summary="List branches of an owned project's linked GitHub repository",
+)
+async def get_project_github_branches(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    github_service: GitHubService = Depends(get_github_service),
+) -> GitHubBranchesResponse:
+    """Fetch read-only branches via an ephemeral installation token."""
+    try:
+        default_branch, branches = await github_service.get_project_repository_branches(
+            db, current_user, project_id=project_id
+        )
+    except AppError as exc:
+        raise _translate_upstream_token_error(exc) from exc
+
+    return GitHubBranchesResponse(default_branch=default_branch, items=branches)
+
+
+@project_github_router.get(
+    "/{project_id}/github/tree",
+    response_model=GitHubTreeResponse,
+    summary="Browse a directory in an owned project's linked GitHub repository",
+)
+async def get_project_github_tree(
+    project_id: str,
+    path: str = Query(default="", max_length=500),
+    ref: str | None = Query(default=None, max_length=200),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    github_service: GitHubService = Depends(get_github_service),
+) -> GitHubTreeResponse:
+    """Return read-only directory entries for the linked repository path/ref."""
+    try:
+        link, resolved_ref, clean_path, entries = await github_service.get_project_repository_tree(
+            db,
+            current_user,
+            project_id=project_id,
+            path=path,
+            ref=ref,
+        )
+    except AppError as exc:
+        raise _translate_upstream_token_error(exc) from exc
+
+    return GitHubTreeResponse(
+        project_id=link.project_id,
+        full_name=link.full_name,
+        ref=resolved_ref,
+        path=clean_path,
+        items=entries,
+    )
+
+
+@project_github_router.get(
+    "/{project_id}/github/file",
+    response_model=GitHubFileResponse,
+    summary="View a file safely in an owned project's linked GitHub repository",
+)
+async def get_project_github_file(
+    project_id: str,
+    path: str = Query(..., min_length=1, max_length=500),
+    ref: str | None = Query(default=None, max_length=200),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    github_service: GitHubService = Depends(get_github_service),
+) -> GitHubFileResponse:
+    """Return decoded text content or explicit binary/large/unsupported metadata."""
+    try:
+        return await github_service.get_project_repository_file(
+            db,
+            current_user,
+            project_id=project_id,
+            path=path,
+            ref=ref,
+        )
+    except AppError as exc:
+        raise _translate_upstream_token_error(exc) from exc

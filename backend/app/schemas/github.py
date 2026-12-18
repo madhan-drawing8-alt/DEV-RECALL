@@ -121,3 +121,61 @@ class GitHubDisconnectResponse(BaseModel):
     disconnected: bool
     removed_installations: int
     removed_repository_links: int
+
+
+class GitHubBranchItem(BaseModel):
+    """Read-only branch summary for a linked repository."""
+
+    name: str
+    commit_sha: str
+    protected: bool = False
+
+
+class GitHubBranchesResponse(BaseModel):
+    """Branches accessible on the linked repository."""
+
+    default_branch: str | None = None
+    items: list[GitHubBranchItem] = Field(default_factory=list)
+
+
+class GitHubTreeEntry(BaseModel):
+    """Single directory or file entry in a linked GitHub repository tree."""
+
+    name: str
+    path: str
+    entry_type: str
+    size: int = 0
+    sha: str
+    html_url: str | None = None
+
+
+class GitHubTreeResponse(BaseModel):
+    """Directory listing for a path/ref inside a linked repository."""
+
+    project_id: str
+    full_name: str
+    ref: str
+    path: str
+    items: list[GitHubTreeEntry] = Field(default_factory=list)
+
+
+class GitHubFileResponse(BaseModel):
+    """Safe read-only source file preview or unsupported/binary/large-file metadata."""
+
+    project_id: str
+    full_name: str
+    ref: str
+    path: str
+    name: str
+    sha: str
+    size: int
+    encoding: str | None = None
+    language: str | None = None
+    is_binary: bool = False
+    is_too_large: bool = False
+    viewable: bool = False
+    unsupported_reason: str | None = None
+    content: str | None = None
+    line_count: int = 0
+    html_url: str | None = None
+

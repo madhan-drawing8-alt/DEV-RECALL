@@ -444,14 +444,23 @@ export function ProjectDetailPage() {
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             {project.github_link ? (
-              <button
-                type="button"
-                onClick={() => setUnlinkDialogOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
-              >
-                <Link2Off className="h-3.5 w-3.5" />
-                Unlink Repository
-              </button>
+              <>
+                <Link
+                  to={`/projects/${project.id}/repository`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                >
+                  <FolderGit2 className="h-3.5 w-3.5" />
+                  Explore Repository
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setUnlinkDialogOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+                >
+                  <Link2Off className="h-3.5 w-3.5" />
+                  Unlink Repository
+                </button>
+              </>
             ) : (
               <button
                 type="button"

@@ -10,11 +10,14 @@ import type {
   Experience,
   ExperiencePayload,
   ExperienceType,
+  GitHubBranchesResponse,
   GitHubConnectUrlResponse,
   GitHubDisconnectResponse,
+  GitHubFileResponse,
   GitHubInstallationsResponse,
   GitHubRepositoriesResponse,
   GitHubStatusResponse,
+  GitHubTreeResponse,
   HealthResponse,
   LoginPayload,
   PaginatedAgentRunsResponse,
@@ -622,5 +625,49 @@ export async function unlinkProjectRepository(projectId: string): Promise<void> 
     {
       method: "DELETE",
     },
+  );
+}
+
+export async function fetchProjectGitHubBranches(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<GitHubBranchesResponse> {
+  return requestJson<GitHubBranchesResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/github/branches`,
+    { signal },
+  );
+}
+
+export async function fetchProjectGitHubTree(
+  projectId: string,
+  options: { path?: string; ref?: string | null } = {},
+  signal?: AbortSignal,
+): Promise<GitHubTreeResponse> {
+  const params = new URLSearchParams();
+  if (options.path) {
+    params.set("path", options.path);
+  }
+  if (options.ref) {
+    params.set("ref", options.ref);
+  }
+  const qs = params.toString();
+  return requestJson<GitHubTreeResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/github/tree${qs ? `?${qs}` : ""}`,
+    { signal },
+  );
+}
+
+export async function fetchProjectGitHubFile(
+  projectId: string,
+  options: { path: string; ref?: string | null },
+  signal?: AbortSignal,
+): Promise<GitHubFileResponse> {
+  const params = new URLSearchParams({ path: options.path });
+  if (options.ref) {
+    params.set("ref", options.ref);
+  }
+  return requestJson<GitHubFileResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/github/file?${params.toString()}`,
+    { signal },
   );
 }

@@ -11,6 +11,7 @@ import { MemoriesPage } from "./pages/MemoriesPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { RegisterPage } from "./pages/RegisterPage";
+import { RepositoryExplorerPage } from "./pages/RepositoryExplorerPage";
 import { SearchPage } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
@@ -48,6 +49,16 @@ function AppRoutes() {
           <ProtectedRoute>
             <AppLayout connectionState={backend.connectionState}>
               <ProjectDetailPage />
+            </AppLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/projects/:projectId/repository"
+        element={
+          <ProtectedRoute>
+            <AppLayout connectionState={backend.connectionState}>
+              <RepositoryExplorerPage />
             </AppLayout>
           </ProtectedRoute>
         }
