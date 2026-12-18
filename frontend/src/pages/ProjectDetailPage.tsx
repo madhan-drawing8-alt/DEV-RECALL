@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FolderGit2,
   GitBranch,
+  GitPullRequest,
   Link2,
   Link2Off,
   Lock,
@@ -570,6 +571,13 @@ export function ProjectDetailPage() {
                 >
                   <FolderGit2 className="h-3.5 w-3.5" />
                   Explore Repository
+                </Link>
+                <Link
+                  to={`/projects/${project.id}/pull-requests`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                >
+                  <GitPullRequest className="h-3.5 w-3.5" />
+                  Pull Requests
                 </Link>
                 <button
                   type="button"

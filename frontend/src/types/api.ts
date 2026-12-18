@@ -568,3 +568,108 @@ export interface CodeSearchResponse {
   total: number;
   items: CodeSearchHit[];
 }
+
+export interface PullRequestSummary {
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  author_login: string;
+  head_ref: string;
+  base_ref: string;
+  html_url: string;
+  created_at: string | null;
+  updated_at: string | null;
+  merged_at: string | null;
+  body_preview: string | null;
+}
+
+export interface PullRequestListResponse {
+  project_id: string;
+  full_name: string;
+  state_filter: string;
+  items: PullRequestSummary[];
+  page: number;
+  page_size: number;
+}
+
+export interface PullRequestChangedFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  patch_preview: string | null;
+  patch_redacted_reason: string | null;
+}
+
+export interface PullRequestDetailResponse {
+  project_id: string;
+  full_name: string;
+  is_private: boolean;
+  number: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  author_login: string;
+  head_ref: string;
+  base_ref: string;
+  html_url: string;
+  body: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  merged_at: string | null;
+  additions: number;
+  deletions: number;
+  changed_files_count: number;
+  changed_files: PullRequestChangedFile[];
+}
+
+export interface PullRequestAnalyzeRequest {
+  recall_budget?: RecallBudget | null;
+  recall_limit?: number;
+  code_limit?: number;
+  allow_private_code_llm_disclosure?: boolean;
+}
+
+export interface PullRequestRiskItem {
+  title: string;
+  severity: "high" | "medium" | "low";
+  description: string;
+  related_experience_id: string | null;
+  related_file_path: string | null;
+}
+
+export interface PullRequestSuggestionItem {
+  title: string;
+  suggestion: string;
+  rationale: string;
+  evidence_type: "hindsight_memory" | "indexed_code" | "dual" | "pr_diff_only";
+  file_path: string | null;
+  experience_id: string | null;
+  chunk_id: string | null;
+}
+
+export interface PullRequestAnalyzeResponse {
+  project_id: string;
+  project_name: string;
+  full_name: string;
+  is_private: boolean;
+  pull_request: PullRequestDetailResponse;
+  summary: string;
+  change_focus: string[];
+  historical_risks: PullRequestRiskItem[];
+  suggestions: PullRequestSuggestionItem[];
+  recalled_experiences: RecalledExperienceItem[];
+  memory_evidence: AgentEvidenceItem[];
+  recall_status: "ok" | "disabled" | "unavailable";
+  recall_error: string | null;
+  retrieved_code_chunks: AgentCodeChunkItem[];
+  code_evidence: AgentCodeEvidenceItem[];
+  code_retrieval_status: CodeRetrievalStatus;
+  code_retrieval_notice: string | null;
+  private_code_consented: boolean;
+  llm_provider: string;
+  llm_model: string;
+  read_only_notice: string;
+}

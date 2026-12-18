@@ -32,6 +32,10 @@ import type {
   ProjectGitHubLink,
   ProjectGitHubLinkPayload,
   ProjectPayload,
+  PullRequestAnalyzeRequest,
+  PullRequestAnalyzeResponse,
+  PullRequestDetailResponse,
+  PullRequestListResponse,
   RecallBudget,
   RecallSearchResponse,
   RegisterPayload,
@@ -740,5 +744,48 @@ export async function searchIndexedCode(
   return requestJson<CodeSearchResponse>(
     `/api/code-search?${params.toString()}`,
     { signal },
+  );
+}
+
+export async function fetchProjectPullRequests(
+  projectId: string,
+  options: { state?: "open" | "closed" | "all"; page?: number; pageSize?: number } = {},
+  signal?: AbortSignal,
+): Promise<PullRequestListResponse> {
+  const params = new URLSearchParams({
+    state: options.state ?? "open",
+    page: String(options.page ?? 1),
+    page_size: String(options.pageSize ?? 20),
+  });
+  return requestJson<PullRequestListResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/github/pulls?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function fetchProjectPullRequestDetail(
+  projectId: string,
+  prNumber: number,
+  signal?: AbortSignal,
+): Promise<PullRequestDetailResponse> {
+  return requestJson<PullRequestDetailResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/github/pulls/${prNumber}`,
+    { signal },
+  );
+}
+
+export async function analyzeProjectPullRequest(
+  projectId: string,
+  prNumber: number,
+  payload: PullRequestAnalyzeRequest = {},
+  signal?: AbortSignal,
+): Promise<PullRequestAnalyzeResponse> {
+  return requestJson<PullRequestAnalyzeResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/github/pulls/${prNumber}/analyze`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
   );
 }

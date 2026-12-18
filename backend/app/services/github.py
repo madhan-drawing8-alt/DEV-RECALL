@@ -945,6 +945,8 @@ class GitHubService:
         db: Session,
         user: User,
         installation_id: int,
+        *,
+        include_pull_requests: bool = False,
     ) -> tuple[str, datetime | None]:
         """Mint a read-only installation access token in memory after ownership check."""
         self._require_configured()
@@ -971,12 +973,33 @@ class GitHubService:
             owner_id=user.id,
             remote_installations=remote_installs,
         )
-        if not any(item.installation_id == installation_id for item in synced):
+        matched_inst = next(
+            (item for item in synced if item.installation_id == installation_id), None
+        )
+        if matched_inst is None:
             raise AppError(
                 message="GitHub installation access is no longer authorized for your account.",
                 code="github_installation_not_found",
                 status_code=status.HTTP_404_NOT_FOUND,
             )
+
+        perms_payload: dict[str, str] = {"contents": "read", "metadata": "read"}
+        if include_pull_requests:
+            pr_perm = str(
+                (matched_inst.permissions_json or {}).get("pull_requests") or ""
+            ).strip().lower()
+            if pr_perm not in {"read", "write"}:
+                raise AppError(
+                    message=(
+                        "Read-only Pull Requests permission is required on your DEVRECALL GitHub App "
+                        "installation to inspect pull requests. Enable 'Pull requests: Read-only' in "
+                        "GitHub App settings and approve the updated installation permissions."
+                    ),
+                    code="github_pr_permission_required",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+            # Never request write scope on installation tokens.
+            perms_payload["pull_requests"] = "read"
 
         app_jwt = self.generate_app_jwt()
         endpoint = f"{self._settings.github_api_base_url}/app/installations/{installation_id}/access_tokens"
@@ -984,7 +1007,7 @@ class GitHubService:
             client = await self._get_client()
             resp = await client.post(
                 endpoint,
-                json={"permissions": {"contents": "read", "metadata": "read"}},
+                json={"permissions": perms_payload},
                 headers={
                     "Authorization": f"Bearer {app_jwt}",
                     "Accept": "application/vnd.github+json",

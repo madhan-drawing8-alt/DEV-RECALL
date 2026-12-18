@@ -16,6 +16,7 @@ from app.api.routes.github import (
 )
 from app.api.routes.health import router as health_router
 from app.api.routes.projects import router as projects_router
+from app.api.routes.pull_requests import router as pull_requests_router
 from app.api.routes.search import router as search_router
 from app.api.routes.system import router as system_router
 
@@ -32,3 +33,4 @@ api_router.include_router(github_router)
 api_router.include_router(project_github_router)
 api_router.include_router(project_code_index_router)
 api_router.include_router(code_search_router)
+api_router.include_router(pull_requests_router)

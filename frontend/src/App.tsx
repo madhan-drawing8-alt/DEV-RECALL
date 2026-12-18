@@ -10,6 +10,7 @@ import { LoginPage } from "./pages/LoginPage";
 import { MemoriesPage } from "./pages/MemoriesPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { PullRequestIntelligencePage } from "./pages/PullRequestIntelligencePage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { RepositoryExplorerPage } from "./pages/RepositoryExplorerPage";
 import { SearchPage } from "./pages/SearchPage";
@@ -59,6 +60,16 @@ function AppRoutes() {
           <ProtectedRoute>
             <AppLayout connectionState={backend.connectionState}>
               <RepositoryExplorerPage />
+            </AppLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/projects/:projectId/pull-requests"
+        element={
+          <ProtectedRoute>
+            <AppLayout connectionState={backend.connectionState}>
+              <PullRequestIntelligencePage />
             </AppLayout>
           </ProtectedRoute>
         }

@@ -4,7 +4,7 @@
 
 DEVRECALL is a persistent engineering memory platform designed to help software teams remember previous implementations, bugs, technical decisions, limitations, and verified solutions.
 
-This repository contains **Phase 4: AI Engineering Agent** — building on Phase 2 authentication/CRUD and Phase 3 Hindsight Cloud persistent memory with an evidence-backed AI Engineering Agent (`REUSE` / `ADAPT` / `CREATE` analysis, strict SQLite ownership hydration, and developer-confirmed outcome learning).
+This repository contains **Phase 5: GitHub Integration & Repository Intelligence** — building on Phases 1–4 with read-only GitHub App OAuth & repository linking, an interactive Repository Explorer, SQLite FTS5 language-aware code indexing & search, Dual Retrieval (Hindsight memories + indexed source code with explicit private-code LLM disclosure consent), and read-only Pull Request Intelligence.
 
 ---
 
@@ -12,22 +12,25 @@ This repository contains **Phase 4: AI Engineering Agent** — building on Phase
 
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS, React Router, Lucide Icons
 - **Backend:** Python, FastAPI, Uvicorn, Pydantic Settings, HTTPX
-- **Database:** SQLite, SQLAlchemy 2.0
+- **Database & Code Search:** SQLite, SQLAlchemy 2.0, SQLite FTS5 (`porter unicode61` full-text code chunk index)
+- **GitHub Integration:** GitHub App OAuth + RS256 App JWT + Fernet-encrypted user OAuth tokens + ephemeral read-only installation tokens (`cryptography`)
 - **Persistent Memory Engine:** Hindsight Cloud (`hindsight-client` async SDK)
 - **LLM Integration:** Swappable OpenAI-compatible provider abstraction (supports OpenAI, Groq, and compatible `/chat/completions` gateways)
 - **API Communication:** REST over HTTP/JSON with configurable CORS
 
 ---
 
-## Phase 4 Architecture: AI Agent, SQLite & Hindsight
+## Phase 5 Architecture: GitHub Intelligence, Code Index, SQLite & Hindsight
 
-DEVRECALL keeps **SQLite** as the authoritative source of truth while **Hindsight Cloud** powers semantic retrieval and the **LLM provider** synthesizes grounded engineering recommendations:
+DEVRECALL keeps **SQLite** as the authoritative source of truth while **Hindsight Cloud** stores persistent engineering memories and **SQLite FTS5** stores language-aware repository code chunks separately:
 
 | Component | Responsibilities |
 | --- | --- |
-| **SQLite (Source of Truth)** | Stores users, revocable JWT sessions, projects, engineering experiences, `hindsight_sync_status` metadata, and persisted `agent_runs` + developer outcomes. Enforces strict `owner_id` authorization on every query and hydration step. |
-| **Hindsight Cloud (Semantic Memory)** | Maintains isolated per-user/project banks (`devrecall-u-{owner_id}-p-{project_id}`) with deterministic document IDs (`exp-{experience_id}`) and tag isolation. Outages never block SQLite writes or cause `/api/health` to fail. |
-| **AI Engineering Agent (`AgentService`)** | Structures the developer's problem, retrieves owned Hindsight memories hydrated strictly from SQLite, enforces grounding and prompt-injection defenses, compares prior experiences against the problem, and persists each run for history and outcome learning. |
+| **SQLite (Source of Truth)** | Stores users, revocable JWT sessions, projects, engineering experiences, `agent_runs`, encrypted `github_connections`, verified `github_installations`, `github_repository_links`, `indexed_repository_files`, `indexed_code_chunks`, and `code_chunks_fts` (FTS5). |
+| **Hindsight Cloud (Semantic Memory)** | Maintains isolated per-user/project banks (`devrecall-u-{owner_id}-p-{project_id}`) with deterministic document IDs (`exp-{experience_id}`). Kept strictly separate from indexed repository code. |
+| **GitHub App Integration (`GitHubService`)** | Generates RS256 App JWTs, validates single-use user-bound OAuth states, encrypts user OAuth tokens with Fernet, verifies installation ownership live, and mints ephemeral read-only installation tokens in memory (never stored in SQLite). |
+| **Code Index (`CodeIndexService`)** | Incrementally indexes linked repositories via GitHub Git Tree + Blob APIs using blob SHA diffing, excludes secrets/binaries/lockfiles/dependencies, chunks Python (`ast`), TS/JS, and Markdown into `code_chunks_fts`, and serves BM25 code search. |
+| **Dual Retrieval & PR Intelligence** | Combines Hindsight engineering memories with SQLite FTS5 code chunks in `AgentService` and `PullRequestIntelligenceService`, gating private repository diffs and code excerpts behind explicit developer LLM disclosure consent. |
 
 ### REUSE / ADAPT / CREATE Workflow
 
@@ -49,7 +52,7 @@ DEVRECALL keeps **SQLite** as the authoritative source of truth while **Hindsigh
 2. Outcome status and optional notes are persisted on the `AgentRun` in SQLite.
 3. If `save_to_memory=true` (creating a new experience in an owned project or updating an existing/recalled `target_experience_id`), DEVRECALL saves the record in SQLite first (`source_type="agent_outcome"`) and immediately synchronizes it to Hindsight via `HindsightService` (`ensure_project_bank` + `retain_experience`) so future sessions can recall what worked and what failed.
 
-*Note: Automated GitHub repository indexing and multi-member team workspaces remain intentionally deferred to later phases.*
+*Note: Multi-member team workspaces and organization RBAC remain deferred to Phase 6+. Enabling live Pull Request Intelligence on private repositories requires granting `Pull requests: Read-only` in your GitHub App settings and refreshing installation permissions.*
 
 ---
 
@@ -265,6 +268,13 @@ All JWT signing secrets, Hindsight API keys, and LLM credentials stay strictly o
     - `LLM_TIMEOUT_SECONDS` (float, default `30`, valid `(0, 300]`)
     - `LLM_TEMPERATURE` (float, default `0.2`, valid `[0.0, 1.5]`)
     - `LLM_MAX_TOKENS` (int, default `1600`, valid `[128, 16384]`)
+  - GitHub App (Phase 5):
+    - `GITHUB_ENABLED` (`false` in `.env.example`; set `true` to enable GitHub integration)
+    - `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`
+    - `GITHUB_APP_PRIVATE_KEY` or `GITHUB_APP_PRIVATE_KEY_PATH` (RS256 PEM private key kept outside Git)
+    - `GITHUB_TOKEN_ENCRYPTION_KEY` (Fernet base64 key for encrypting stored OAuth tokens)
+    - `GITHUB_OAUTH_REDIRECT_URI` (e.g. `http://127.0.0.1:8000/api/github/callback`)
+    - `GITHUB_FRONTEND_RETURN_URL` (`http://localhost:5173/settings`)
 - **Frontend (`frontend/.env`):**
   - `VITE_API_BASE_URL` (`http://127.0.0.1:8000`)
 
@@ -289,10 +299,17 @@ All JWT signing secrets, Hindsight API keys, and LLM credentials stay strictly o
   - `GET /api/search/recall` — Hindsight semantic recall hydrated strictly from owned SQLite rows
 - **AI Engineering Agent (`/api/agent`)**
   - `GET /api/agent/status` — Authenticated non-secret LLM provider (`ready`, `unconfigured`, `disabled`, missing env variable hints) and Hindsight readiness status
-  - `POST /api/agent/analyze` — Structures a submitted problem, recalls authorized Hindsight memories hydrated from SQLite, generates grounded `REUSE` / `ADAPT` / `CREATE` analysis, and persists an `AgentRun`
+  - `POST /api/agent/analyze` — Dual-retrieval problem analysis (Hindsight memories + optional SQLite FTS5 code context with explicit private-repo disclosure consent), grounded `REUSE` / `ADAPT` / `CREATE` output, and persistent `AgentRun`
   - `GET /api/agent/runs` — Paginated list of previous agent runs owned by the authenticated user (supports `project_id`, `outcome_status`, `page`, `page_size`)
   - `GET /api/agent/runs/{run_id}` — Fetch a single owned agent run hydrated with recalled and outcome experiences
   - `POST /api/agent/runs/{run_id}/outcome` — Record developer-confirmed outcome (`accepted`, `modified`, `rejected`, `successfully_tested`), optional notes, and preserve/update an engineering memory in SQLite + Hindsight
+- **GitHub App, Explorer, Code Index & PR Intelligence (Phase 5)**
+  - `GET /api/github/status`, `GET /api/github/connect-url`, `GET /api/github/callback`, `DELETE /api/github/connection` — Read-only GitHub App OAuth, encrypted token lifecycle, and clean disconnect
+  - `GET /api/github/installations`, `GET /api/github/repositories` — Verified installation discovery & paginated repository picker search
+  - `GET/POST/DELETE /api/projects/{project_id}/github/link` — One-to-one project-to-repository linking & safe unlinking
+  - `GET /api/projects/{project_id}/github/branches`, `GET /api/projects/{project_id}/github/tree`, `GET /api/projects/{project_id}/github/file` — Read-only Repository Explorer with binary/large-file/path-traversal/rate-limit safeguards
+  - `GET /api/projects/{project_id}/code-index/status`, `POST /api/projects/{project_id}/code-index/sync`, `GET /api/projects/{project_id}/code-index/files`, `GET /api/code-search` — Incremental GitHub indexing & SQLite FTS5 code search
+  - `GET /api/projects/{project_id}/github/pulls`, `GET /api/projects/{project_id}/github/pulls/{pr_number}`, `POST /api/projects/{project_id}/github/pulls/{pr_number}/analyze` — Read-only PR listing, file diff inspection (redacting secrets), and Dual Retrieval PR risk/lesson analysis
 
 ---
 

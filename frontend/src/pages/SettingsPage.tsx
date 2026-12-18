@@ -297,13 +297,12 @@ export function SettingsPage({ backend }: SettingsPageProps) {
 
       <PlaceholderPanel
         icon={SettingsIcon}
-        title="Upcoming Repository & Team Capabilities"
-        phaseLabel="Next Milestones"
-        description="Read-only GitHub App OAuth and installation discovery are active. Repository tree browsing, incremental code indexing, PR intelligence, and team workspaces arrive in upcoming steps."
+        title="Upcoming Team & Organization Capabilities"
+        phaseLabel="Phase 6+ Roadmap"
+        description="Read-only GitHub App OAuth, project repository linking, repository tree explorer, SQLite FTS5 code indexing, Agent Dual Retrieval, and read-only PR Intelligence are active."
         plannedCapabilities={[
-          "Project repository picker, tree explorer & code indexing",
-          "Dual code + Hindsight retrieval and pull-request intelligence",
-          "Team workspace sharing and cross-member permissions",
+          "Multi-member team workspaces and cross-developer memory sharing",
+          "Organization role-based access control and shared project scopes",
         ]}
       />
     </div>

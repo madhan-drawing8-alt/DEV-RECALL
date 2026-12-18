@@ -8,6 +8,7 @@ from app.services.code_index import CodeIndexService
 from app.services.github import GitHubService
 from app.services.hindsight import HindsightService
 from app.services.llm import LLMProvider, OpenAICompatibleLLMProvider
+from app.services.pull_request import PullRequestIntelligenceService
 
 
 def get_hindsight_service(request: Request) -> HindsightService:
@@ -54,4 +55,15 @@ def get_agent_service(
         hindsight_service=hindsight_service,
         llm_provider=llm_provider,
         code_index_service=code_index_service,
+    )
+
+
+def get_pull_request_service(
+    github_service: GitHubService = Depends(get_github_service),
+    agent_service: AgentService = Depends(get_agent_service),
+) -> PullRequestIntelligenceService:
+    """Build a PullRequestIntelligenceService wired to GitHub + Dual Retrieval Agent."""
+    return PullRequestIntelligenceService(
+        github_service=github_service,
+        agent_service=agent_service,
     )
