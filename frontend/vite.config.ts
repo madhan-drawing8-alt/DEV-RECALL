@@ -8,4 +8,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
   },
+  preview: {
+    allowedHosts: ["clever-presence-production-647c20c6.up.railway.app"],
+  },
 });
