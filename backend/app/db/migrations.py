@@ -274,6 +274,284 @@ def run_migrations(engine: Engine) -> None:
                 else None
             ),
         ),
+        (
+            "0016_add_password_reset_tables",
+            lambda conn: (
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                            id VARCHAR(36) PRIMARY KEY,
+                            user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                            token_hash VARCHAR(64) NOT NULL UNIQUE,
+                            expires_at DATETIME NOT NULL,
+                            used_at DATETIME,
+                            invalidated_at DATETIME,
+                            requested_ip VARCHAR(64),
+                            created_at DATETIME NOT NULL,
+                            updated_at DATETIME NOT NULL
+                        )
+                        """
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_password_reset_tokens_user_id "
+                        "ON password_reset_tokens (user_id)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_password_reset_tokens_token_hash "
+                        "ON password_reset_tokens (token_hash)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE IF NOT EXISTS password_reset_attempts (
+                            id VARCHAR(36) PRIMARY KEY,
+                            lookup_key VARCHAR(128) NOT NULL,
+                            created_at DATETIME NOT NULL,
+                            updated_at DATETIME NOT NULL
+                        )
+                        """
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_password_reset_attempts_lookup_key "
+                        "ON password_reset_attempts (lookup_key)"
+                    )
+                ),
+            ),
+        ),
+        (
+            "0017_add_sync_reliability_and_outbox",
+            lambda conn: (
+                (
+                    _add_column_if_missing(
+                        conn,
+                        "engineering_experiences",
+                        "sync_revision",
+                        "INTEGER NOT NULL DEFAULT 1",
+                    )
+                    if inspect(conn).has_table("engineering_experiences")
+                    else None
+                ),
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE IF NOT EXISTS hindsight_sync_jobs (
+                            id VARCHAR(36) PRIMARY KEY,
+                            owner_id VARCHAR(36) NOT NULL,
+                            operation_type VARCHAR(32) NOT NULL,
+                            experience_id VARCHAR(36),
+                            project_id VARCHAR(36),
+                            bank_id VARCHAR(255) NOT NULL,
+                            document_id VARCHAR(255),
+                            target_revision INTEGER,
+                            dedupe_key VARCHAR(255) NOT NULL UNIQUE,
+                            status VARCHAR(24) NOT NULL DEFAULT 'pending',
+                            attempt_count INTEGER NOT NULL DEFAULT 0,
+                            max_attempts INTEGER NOT NULL DEFAULT 6,
+                            next_retry_at DATETIME NOT NULL,
+                            locked_by VARCHAR(64),
+                            locked_until DATETIME,
+                            error_category VARCHAR(32),
+                            last_error TEXT,
+                            completed_at DATETIME,
+                            created_at DATETIME NOT NULL,
+                            updated_at DATETIME NOT NULL
+                        )
+                        """
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_owner_id "
+                        "ON hindsight_sync_jobs (owner_id)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_operation_type "
+                        "ON hindsight_sync_jobs (operation_type)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_experience_id "
+                        "ON hindsight_sync_jobs (experience_id)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_project_id "
+                        "ON hindsight_sync_jobs (project_id)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_bank_id "
+                        "ON hindsight_sync_jobs (bank_id)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_status "
+                        "ON hindsight_sync_jobs (status)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_next_retry_at "
+                        "ON hindsight_sync_jobs (next_retry_at)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_locked_until "
+                        "ON hindsight_sync_jobs (locked_until)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_status_retry "
+                        "ON hindsight_sync_jobs (status, next_retry_at)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_hindsight_sync_jobs_owner_op_status "
+                        "ON hindsight_sync_jobs (owner_id, operation_type, status)"
+                    )
+                ),
+            ),
+        ),
+        (
+            "0018_add_ingestion_candidates",
+            lambda conn: (
+                (
+                    (
+                        _add_column_if_missing(
+                            conn,
+                            "engineering_experiences",
+                            "source_url",
+                            "VARCHAR(500)",
+                        ),
+                        _add_column_if_missing(
+                            conn,
+                            "engineering_experiences",
+                            "external_id",
+                            "VARCHAR(255)",
+                        ),
+                        _add_column_if_missing(
+                            conn,
+                            "engineering_experiences",
+                            "content_hash",
+                            "VARCHAR(64)",
+                        ),
+                        conn.execute(
+                            text(
+                                "CREATE INDEX IF NOT EXISTS ix_engineering_experiences_external_id "
+                                "ON engineering_experiences (external_id)"
+                            )
+                        ),
+                        conn.execute(
+                            text(
+                                "CREATE INDEX IF NOT EXISTS ix_engineering_experiences_content_hash "
+                                "ON engineering_experiences (content_hash)"
+                            )
+                        ),
+                    )
+                    if inspect(conn).has_table("engineering_experiences")
+                    else None
+                ),
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE IF NOT EXISTS ingestion_candidates (
+                            id VARCHAR(36) PRIMARY KEY,
+                            project_id VARCHAR(36) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                            author_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                            source_type VARCHAR(32) NOT NULL,
+                            source_ref VARCHAR(255),
+                            source_url VARCHAR(500),
+                            external_id VARCHAR(255),
+                            title VARCHAR(255),
+                            raw_content TEXT NOT NULL,
+                            normalized_payload_json JSON,
+                            content_hash VARCHAR(64) NOT NULL,
+                            status VARCHAR(32) NOT NULL DEFAULT 'pending_review',
+                            confidence VARCHAR(32),
+                            normalization_error TEXT,
+                            review_notes TEXT,
+                            approved_experience_id VARCHAR(36) REFERENCES engineering_experiences(id) ON DELETE SET NULL,
+                            reviewed_at DATETIME,
+                            created_at DATETIME NOT NULL,
+                            updated_at DATETIME NOT NULL
+                        )
+                        """
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_ingestion_candidates_project_id "
+                        "ON ingestion_candidates (project_id)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_ingestion_candidates_author_id "
+                        "ON ingestion_candidates (author_id)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_ingestion_candidates_source_type "
+                        "ON ingestion_candidates (source_type)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_ingestion_candidates_external_id "
+                        "ON ingestion_candidates (external_id)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_ingestion_candidates_content_hash "
+                        "ON ingestion_candidates (content_hash)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_ingestion_candidates_status "
+                        "ON ingestion_candidates (status)"
+                    )
+                ),
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_ingestion_candidates_approved_experience_id "
+                        "ON ingestion_candidates (approved_experience_id)"
+                    )
+                ),
+            ),
+        ),
+        (
+            "0019_add_candidate_metadata_json",
+            lambda conn: (
+                _add_column_if_missing(
+                    conn,
+                    "ingestion_candidates",
+                    "metadata_json",
+                    "JSON",
+                )
+                if inspect(conn).has_table("ingestion_candidates")
+                else None
+            ),
+        ),
     ]
 
     with engine.begin() as conn:

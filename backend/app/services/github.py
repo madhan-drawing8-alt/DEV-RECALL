@@ -182,6 +182,7 @@ def serialize_repository_link(link: GitHubRepositoryLink) -> ProjectGitHubLinkRe
         indexed_chunks_count=link.indexed_chunks_count,
         skipped_files_count=link.skipped_files_count,
         last_error=link.last_error,
+        is_demo_fixture=bool(link.installation_id == 0 and link.github_repo_id < 0),
         created_at=link.created_at,
         updated_at=link.updated_at,
     )

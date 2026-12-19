@@ -28,6 +28,11 @@ from app.schemas.pull_request import (
 )
 from app.services.agent import AgentService, _clean_string_list, _sanitize_prompt_data
 from app.services.code_index import is_excluded_index_path
+from app.services.demo_fixtures import (
+    get_demo_pr_detail,
+    get_demo_pr_list,
+    is_demo_fixture_link,
+)
 from app.services.github import GITHUB_API_VERSION, GitHubService, _parse_github_datetime
 
 PR_XML_BREAKOUT_RE = re.compile(
@@ -119,6 +124,13 @@ class PullRequestIntelligenceService:
         page_size: int = 20,
     ) -> PullRequestListResponse:
         """List accessible read-only pull requests for a project's linked repository."""
+        if self._github._settings.demo_mode:
+            link = self._github._get_owned_project_link_or_error(db, user, project_id)
+            if is_demo_fixture_link(link):
+                return get_demo_pr_list(
+                    link=link, state=state, page=page, page_size=page_size
+                )
+
         self._github._require_configured()
         link = self._github._get_owned_project_link_or_error(db, user, project_id)
         normalized_state = state if state in {"open", "closed", "all"} else "open"
@@ -202,6 +214,11 @@ class PullRequestIntelligenceService:
         pr_number: int,
     ) -> PullRequestDetailResponse:
         """Fetch read-only pull request metadata, description, and sanitized changed files."""
+        if self._github._settings.demo_mode:
+            link = self._github._get_owned_project_link_or_error(db, user, project_id)
+            if is_demo_fixture_link(link):
+                return get_demo_pr_detail(link=link, pr_number=pr_number)
+
         self._github._require_configured()
         link = self._github._get_owned_project_link_or_error(db, user, project_id)
         inst_token, _ = await self._github.create_ephemeral_installation_token(
@@ -618,4 +635,7 @@ class PullRequestIntelligenceService:
             ),
             llm_provider=llm_res.provider or self._agent._llm.provider_name,
             llm_model=llm_res.model or self._agent._llm.model_name,
+            is_demo_fixture=pr_detail.is_demo_fixture,
+            data_source=pr_detail.data_source,
+            fixture_notice=pr_detail.fixture_notice,
         )

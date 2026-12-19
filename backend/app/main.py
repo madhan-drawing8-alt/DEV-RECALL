@@ -1,5 +1,6 @@
 """Main FastAPI application entry point for DEVRECALL."""
 
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -10,9 +11,11 @@ from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import install_access_log_filters
-from app.db.session import init_db
+from app.db.session import SessionLocal, get_db, init_db
+from app.services.email import EmailDeliveryService
 from app.services.github import GitHubService
 from app.services.hindsight import HindsightService
+from app.services.hindsight_sync import HindsightSyncWorker
 from app.services.llm import OpenAICompatibleLLMProvider
 
 
@@ -25,12 +28,31 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     hindsight_service = HindsightService(settings=settings)
     llm_provider = OpenAICompatibleLLMProvider(settings=settings)
     github_service = GitHubService(settings=settings)
+    email_service = EmailDeliveryService(settings=settings)
+    sync_worker = HindsightSyncWorker(
+        session_factory=SessionLocal,
+        hindsight_service=hindsight_service,
+        settings=settings,
+    )
     application.state.hindsight_service = hindsight_service
+    application.state.hindsight_sync_worker = sync_worker
     application.state.llm_provider = llm_provider
     application.state.github_service = github_service
+    application.state.email_service = email_service
+
+    should_start_worker = (
+        settings.hindsight_enabled
+        and settings.hindsight_sync_worker_enabled
+        and "PYTEST_CURRENT_TEST" not in os.environ
+        and get_db not in application.dependency_overrides
+    )
+    if should_start_worker:
+        sync_worker.start()
+
     try:
         yield
     finally:
+        await sync_worker.stop()
         await github_service.aclose()
         await llm_provider.aclose()
         await hindsight_service.aclose()

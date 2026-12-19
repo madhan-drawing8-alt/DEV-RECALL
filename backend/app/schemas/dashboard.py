@@ -63,6 +63,16 @@ class RecentExperienceSummary(BaseModel):
     updated_at: datetime
 
 
+class MemorySyncStats(BaseModel):
+    """Safe user-scoped Hindsight synchronization observability counters."""
+
+    synced_count: int = 0
+    pending_count: int = 0
+    failed_count: int = 0
+    pending_cleanup_count: int = 0
+    last_synced_at: datetime | None = None
+
+
 class DashboardStatsResponse(BaseModel):
     """Live Phase 2 dashboard statistics for the authenticated user."""
 
@@ -71,3 +81,4 @@ class DashboardStatsResponse(BaseModel):
     experiences_by_type: ExperienceTypeCounts
     recent_experiences: list[RecentExperienceSummary]
     recent_projects: list[ProjectResponse]
+    memory_sync: MemorySyncStats = MemorySyncStats()

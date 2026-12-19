@@ -10,6 +10,7 @@ from app.core.exceptions import AppError
 from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.experience import EngineeringExperience
+from app.models.hindsight_sync_job import HindsightSyncJob
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.experience import (
@@ -23,9 +24,11 @@ from app.schemas.experience import (
 )
 from app.services.hindsight import (
     HindsightService,
-    apply_sync_result,
     build_project_bank_id,
-    resolve_project_bank_id,
+)
+from app.services.hindsight_sync import (
+    CLEANUP_OPERATION_TYPES,
+    HindsightSyncCoordinator,
 )
 
 router = APIRouter(prefix="/experiences", tags=["experiences"])
@@ -60,31 +63,9 @@ async def _sync_experience_to_hindsight(
     owner_id: str,
     hindsight_service: HindsightService,
 ) -> bool:
-    """Ensure project bank exists, retain experience in Hindsight, and record outcome."""
-    bank_id = resolve_project_bank_id(project, owner_id)
-    if project.hindsight_bank_id != bank_id:
-        project.hindsight_bank_id = bank_id
-        db.add(project)
-        db.commit()
-        db.refresh(project)
-
-    bank_res = await hindsight_service.ensure_project_bank(project, owner_id)
-    if not bank_res.success and not bank_res.disabled:
-        apply_sync_result(experience, project, bank_res)
-        db.add(experience)
-        db.commit()
-        db.refresh(experience)
-        return False
-
-    sync_res = await hindsight_service.retain_experience(
-        experience, project, owner_id
-    )
-    apply_sync_result(experience, project, sync_res)
-    db.add(project)
-    db.add(experience)
-    db.commit()
-    db.refresh(experience)
-    return sync_res.disabled
+    """Enqueue and immediately attempt Hindsight retain sync via durable outbox."""
+    coordinator = HindsightSyncCoordinator(hindsight_service=hindsight_service)
+    return await coordinator.sync_experience_now(db, experience, project, owner_id)
 
 
 @router.get(
@@ -172,14 +153,20 @@ async def create_experience(
         source_ref=payload.source_ref,
         source_type="manual",
         hindsight_sync_status="pending",
+        sync_revision=1,
     )
+    coordinator = HindsightSyncCoordinator(hindsight_service=hindsight_service)
     db.add(experience)
-    db.commit()
-    db.refresh(experience)
-
-    await _sync_experience_to_hindsight(
-        db, experience, project, current_user.id, hindsight_service
+    db.flush()
+    retain_job = coordinator.enqueue_retain(
+        db, experience, project, current_user.id, reset_to_pending=True
     )
+    db.commit()
+    retain_job_id = retain_job.id
+
+    await coordinator.process_job_now(db, retain_job_id, ignore_retry_schedule=True)
+    db.refresh(experience)
+    db.refresh(project)
     return serialize_experience(experience, project.name)
 
 
@@ -226,6 +213,25 @@ async def sync_pending_experiences(
         else:
             failed_count += 1
         serialized_items.append(serialize_experience(exp, proj.name))
+
+    coordinator = HindsightSyncCoordinator(hindsight_service=hindsight_service)
+    cleanup_conditions = [
+        HindsightSyncJob.owner_id == current_user.id,
+        HindsightSyncJob.operation_type.in_(CLEANUP_OPERATION_TYPES),
+        HindsightSyncJob.status.in_(["pending", "failed"]),
+    ]
+    if project_id:
+        cleanup_conditions.append(HindsightSyncJob.project_id == project_id)
+
+    cleanup_job_ids = db.scalars(
+        select(HindsightSyncJob.id)
+        .where(*cleanup_conditions)
+        .order_by(HindsightSyncJob.created_at.asc())
+    ).all()
+    for cleanup_job_id in cleanup_job_ids:
+        await coordinator.process_job_now(
+            db, cleanup_job_id, ignore_retry_schedule=True
+        )
 
     return BatchSyncResponse(
         attempted=len(rows),
@@ -274,6 +280,18 @@ async def update_experience(
     old_bank_id = project.hindsight_bank_id or build_project_bank_id(
         current_user.id, old_project_id
     )
+    before_snapshot = (
+        experience.project_id,
+        experience.title,
+        experience.category,
+        experience.summary,
+        experience.problem_context,
+        experience.implementation_details,
+        list(experience.tags or []),
+        experience.verification_status,
+        experience.resolution,
+        experience.source_ref,
+    )
     moved_project = False
 
     if "project_id" in update_data and update_data["project_id"] is not None:
@@ -307,17 +325,64 @@ async def update_experience(
     if "source_ref" in update_data:
         experience.source_ref = update_data["source_ref"]
 
-    experience.hindsight_sync_status = "pending"
-    db.add(experience)
-    db.commit()
-    db.refresh(experience)
+    after_snapshot = (
+        experience.project_id,
+        experience.title,
+        experience.category,
+        experience.summary,
+        experience.problem_context,
+        experience.implementation_details,
+        list(experience.tags or []),
+        experience.verification_status,
+        experience.resolution,
+        experience.source_ref,
+    )
+    relevant_changed = before_snapshot != after_snapshot
+
+    coordinator = HindsightSyncCoordinator(hindsight_service=hindsight_service)
+    cleanup_job_id: str | None = None
+    retain_job_id: str | None = None
+
+    if relevant_changed:
+        experience.sync_revision = (experience.sync_revision or 1) + 1
+        experience.hindsight_sync_status = "pending"
+        experience.hindsight_sync_error = None
+    elif experience.hindsight_sync_status != "synced":
+        experience.hindsight_sync_status = "pending"
+        experience.hindsight_sync_error = None
 
     if moved_project:
-        await hindsight_service.delete_experience_memory(experience.id, old_bank_id)
+        cleanup_job = coordinator.enqueue_old_bank_cleanup(
+            db,
+            owner_id=current_user.id,
+            experience_id=experience.id,
+            old_project_id=old_project_id,
+            old_bank_id=old_bank_id,
+        )
+        db.flush()
+        cleanup_job_id = cleanup_job.id
 
-    await _sync_experience_to_hindsight(
-        db, experience, project, current_user.id, hindsight_service
-    )
+    if relevant_changed or experience.hindsight_sync_status != "synced":
+        retain_job = coordinator.enqueue_retain(
+            db, experience, project, current_user.id, reset_to_pending=True
+        )
+        db.flush()
+        retain_job_id = retain_job.id
+
+    db.add(experience)
+    db.commit()
+
+    if cleanup_job_id is not None:
+        await coordinator.process_job_now(
+            db, cleanup_job_id, ignore_retry_schedule=True
+        )
+    if retain_job_id is not None:
+        await coordinator.process_job_now(
+            db, retain_job_id, ignore_retry_schedule=True
+        )
+
+    db.refresh(experience)
+    db.refresh(project)
     return serialize_experience(experience, project.name)
 
 
@@ -358,18 +423,43 @@ async def delete_experience(
         db, experience_id, current_user.id
     )
     exp_id = experience.id
+    proj_id = project.id
     bank_id = project.hindsight_bank_id or build_project_bank_id(
         current_user.id, project.id
+    )
+    existing_retain_job = db.scalar(
+        select(HindsightSyncJob.id).where(
+            HindsightSyncJob.experience_id == exp_id,
+            HindsightSyncJob.operation_type == "retain_experience",
+        )
     )
     should_cleanup = (
         experience.hindsight_memory_id is not None
         or experience.hindsight_sync_status == "synced"
+        or (hindsight_service.is_enabled and existing_retain_job is not None)
     )
+
+    coordinator = HindsightSyncCoordinator(hindsight_service=hindsight_service)
+    cleanup_job_id: str | None = None
+    if should_cleanup:
+        cleanup_job = coordinator.enqueue_delete_experience(
+            db,
+            owner_id=current_user.id,
+            experience_id=exp_id,
+            project_id=proj_id,
+            bank_id=bank_id,
+        )
+        db.flush()
+        cleanup_job_id = cleanup_job.id
+    else:
+        coordinator.cancel_retain_jobs_for_experience(db, exp_id)
 
     db.delete(experience)
     db.commit()
 
-    if should_cleanup:
-        await hindsight_service.delete_experience_memory(exp_id, bank_id)
+    if cleanup_job_id is not None:
+        await coordinator.process_job_now(
+            db, cleanup_job_id, ignore_retry_schedule=True
+        )
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)

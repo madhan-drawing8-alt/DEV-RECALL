@@ -58,6 +58,9 @@ def serialize_project(
             indexed_chunks_count=github_link.indexed_chunks_count,
             skipped_files_count=github_link.skipped_files_count,
             last_error=github_link.last_error,
+            is_demo_fixture=bool(
+                github_link.installation_id == 0 and github_link.github_repo_id < 0
+            ),
             created_at=github_link.created_at,
             updated_at=github_link.updated_at,
         )
@@ -99,11 +102,16 @@ def serialize_experience(
         technologies=list(experience.tags or []),
         verification_status=experience.verification_status,  # type: ignore[arg-type]
         resolution=experience.resolution,
+        source_type=experience.source_type,
         source_ref=experience.source_ref,
+        source_url=experience.source_url,
+        external_id=experience.external_id,
+        content_hash=experience.content_hash,
         hindsight_memory_id=experience.hindsight_memory_id,
         hindsight_synced_at=experience.hindsight_synced_at,
         hindsight_sync_status=experience.hindsight_sync_status,
         hindsight_sync_error=experience.hindsight_sync_error,
+        sync_revision=experience.sync_revision,
         created_at=experience.created_at,
         updated_at=experience.updated_at,
     )

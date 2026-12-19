@@ -254,8 +254,9 @@ export function GitHubConnectionCard({
             {statusBadge}
           </div>
           <p className="text-xs text-zinc-400">
-            Connect your GitHub account with read-only App permissions to
-            discover authorized repositories for project linking.
+            Connect your GitHub account with read-only App permissions.
+            DEVRECALL can inspect repositories and pull requests, and cannot
+            modify files, branches, or PRs.
           </p>
         </div>
 
@@ -475,7 +476,10 @@ export function GitHubConnectionCard({
                   <span className="font-mono text-sm font-semibold text-zinc-100">
                     @{statusData.github_login}
                   </span>
-                  <StatusBadge variant="success">
+                  <StatusBadge
+                    variant="success"
+                    title="DEVRECALL can inspect repositories and pull requests, and cannot modify code or PRs."
+                  >
                     <ShieldCheck className="h-3 w-3" />
                     Read-Only Access
                   </StatusBadge>

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import DateTime, ForeignKey, JSON, String, Text
+from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
@@ -63,6 +63,17 @@ class EngineeringExperience(Base, TimestampMixin):
         nullable=False,
     )
     source_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        index=True,
+    )
+    content_hash: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        index=True,
+    )
     hindsight_memory_id: Mapped[str | None] = mapped_column(
         String(255),
         nullable=True,
@@ -81,6 +92,11 @@ class EngineeringExperience(Base, TimestampMixin):
     hindsight_sync_error: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
+    )
+    sync_revision: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        nullable=False,
     )
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 

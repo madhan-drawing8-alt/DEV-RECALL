@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
+import { PasswordInput } from "../components/ui/PasswordInput";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 
@@ -30,6 +31,12 @@ export function RegisterPage() {
     }
     if (password.length < 8) {
       setErrorMessage("Password must be at least 8 characters long.");
+      return;
+    }
+    if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      setErrorMessage(
+        "Password must include at least one letter and one number.",
+      );
       return;
     }
     if (password !== confirmPassword) {
@@ -173,16 +180,15 @@ export function RegisterPage() {
               >
                 Password <span className="text-rose-400">*</span>
               </label>
-              <input
+              <PasswordInput
                 id="reg-password"
-                type="password"
+                label="Password"
                 autoComplete="new-password"
                 required
                 minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 8 characters"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                placeholder="At least 8 chars with letters & numbers"
               />
             </div>
 
@@ -193,16 +199,15 @@ export function RegisterPage() {
               >
                 Confirm Password <span className="text-rose-400">*</span>
               </label>
-              <input
+              <PasswordInput
                 id="reg-confirm-password"
-                type="password"
+                label="Confirm Password"
                 autoComplete="new-password"
                 required
                 minLength={8}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter password"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
               />
             </div>
 

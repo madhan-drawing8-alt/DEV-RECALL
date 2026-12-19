@@ -1,43 +1,45 @@
 import { useCallback, useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  BrainCircuit,
-  CheckCircle2,
-  FolderGit2,
-  Plus,
-  RefreshCw,
-} from "lucide-react";
-import { Link } from "react-router-dom";
+  CompactSystemHealth,
+} from "../components/dashboard/CompactSystemHealth";
+import { ConnectedWorkspacePanel } from "../components/dashboard/ConnectedWorkspacePanel";
+import { EngineeringActivityFeed } from "../components/dashboard/EngineeringActivityFeed";
+import { MemoryLifecycleHero } from "../components/dashboard/MemoryLifecycleHero";
+import {
+  type DashboardMetricsData,
+  MissionMetricsGrid,
+} from "../components/dashboard/MissionMetricsGrid";
+import { QuickActionsPanel } from "../components/dashboard/QuickActionsPanel";
 import { ExperienceDetailModal } from "../components/experiences/ExperienceDetailModal";
 import { ExperienceFormModal } from "../components/experiences/ExperienceFormModal";
 import { ProjectFormModal } from "../components/projects/ProjectFormModal";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
-import {
-  EXPERIENCE_TYPE_OPTIONS,
-  ExperienceTypeBadge,
-  VerificationStatusBadge,
-} from "../components/ui/ExperienceBadges";
 import { PageHeader } from "../components/ui/PageHeader";
 import { StatusBadge } from "../components/ui/StatusBadge";
-import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import type { BackendHealthState } from "../hooks/useBackendHealth";
 import {
-  API_BASE_URL,
+  ApiClientError,
   createExperience,
   createProject,
   deleteExperience,
+  fetchAgentRuns,
+  fetchAgentStatus,
   fetchDashboardStats,
   fetchExperience,
+  fetchExperiences,
+  fetchGitHubStatus,
   fetchProjects,
   updateExperience,
 } from "../services/api";
 import type {
+  AgentRunResponse,
+  AgentStatusResponse,
   DashboardStatsResponse,
   Experience,
   ExperiencePayload,
+  GitHubStatusResponse,
   Project,
   ProjectPayload,
 } from "../types/api";
@@ -46,82 +48,185 @@ interface DashboardPageProps {
   backend: BackendHealthState;
 }
 
-function formatTimestamp(iso: string | null): string {
-  if (!iso) {
-    return "—";
+function getHeaderBadge(connectionState: BackendHealthState["connectionState"]): {
+  variant: "success" | "warning" | "error" | "neutral";
+  label: string;
+} {
+  switch (connectionState) {
+    case "connected":
+      return { variant: "success", label: "Platform Online" };
+    case "degraded":
+      return { variant: "warning", label: "Degraded" };
+    case "offline":
+      return { variant: "error", label: "Backend Offline" };
+    default:
+      return { variant: "neutral", label: "Checking..." };
   }
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
 }
 
-function formatDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleDateString();
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { name?: string }).name === "AbortError"
+  );
 }
 
 export function DashboardPage({ backend }: DashboardPageProps) {
-  const { user } = useAuth();
   const { showToast } = useToast();
-  const {
-    connectionState,
-    isRefreshing,
-    health,
-    overview,
-    latencyMs,
-    lastCheckedAt,
-    errorMessage,
-    refresh,
-  } = backend;
 
   const [stats, setStats] = useState<DashboardStatsResponse | null>(null);
-  const [allProjects, setAllProjects] = useState<Project[]>([]);
-  const [statsLoading, setStatsLoading] = useState(true);
-  const [statsError, setStatsError] = useState<string | null>(null);
+  const [statsError, setStatsError] = useState(false);
 
-  const [projectModalOpen, setProjectModalOpen] = useState(false);
-  const [expModalOpen, setExpModalOpen] = useState(false);
-  const [viewingExp, setViewingExp] = useState<Experience | null>(null);
-  const [editingExp, setEditingExp] = useState<Experience | null>(null);
-  const [deletingExp, setDeletingExp] = useState<Experience | null>(null);
-  const [isDeletingExp, setIsDeletingExp] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsTotal, setProjectsTotal] = useState<number | null>(null);
+  const [projectsError, setProjectsError] = useState(false);
 
-  const loadDashboard = useCallback(async () => {
-    setStatsLoading(true);
-    setStatsError(null);
-    try {
-      const [dashboardData, projectsData] = await Promise.all([
-        fetchDashboardStats(),
-        fetchProjects(1, 50),
-      ]);
-      setStats(dashboardData);
-      setAllProjects(projectsData.items);
-    } catch (error) {
-      setStatsError(
-        error instanceof Error
-          ? error.message
-          : "Failed to load dashboard statistics.",
-      );
-    } finally {
-      setStatsLoading(false);
+  const [verifiedTotal, setVerifiedTotal] = useState<number | null>(null);
+  const [verifiedError, setVerifiedError] = useState(false);
+
+  const [agentRuns, setAgentRuns] = useState<AgentRunResponse[]>([]);
+  const [agentRunsTotal, setAgentRunsTotal] = useState<number | null>(null);
+  const [agentRunsError, setAgentRunsError] = useState(false);
+  const [provenOutcomesTotal, setProvenOutcomesTotal] = useState<number | null>(
+    null,
+  );
+
+  const [agentStatus, setAgentStatus] = useState<AgentStatusResponse | null>(
+    null,
+  );
+  const [agentStatusError, setAgentStatusError] = useState(false);
+
+  const [githubStatus, setGitHubStatus] = useState<GitHubStatusResponse | null>(
+    null,
+  );
+  const [githubStatusError, setGitHubStatusError] = useState(false);
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+
+  const [showProjectModal, setShowProjectModal] = useState(false);
+  const [showExperienceModal, setShowExperienceModal] = useState(false);
+  const [editingExperience, setEditingExperience] = useState<Experience | null>(
+    null,
+  );
+  const [detailExperience, setDetailExperience] = useState<Experience | null>(
+    null,
+  );
+  const [deletingExperience, setDeletingExperience] =
+    useState<Experience | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const loadDashboard = useCallback(async (signal?: AbortSignal) => {
+    setIsLoading(true);
+    setDashboardError(null);
+
+    const results = await Promise.allSettled([
+      fetchDashboardStats(signal),
+      fetchProjects(1, 100, signal),
+      fetchExperiences(
+        { verificationStatus: "verified", page: 1, pageSize: 1 },
+        signal,
+      ),
+      fetchAgentRuns({ page: 1, pageSize: 8 }, signal),
+      fetchAgentRuns(
+        { outcomeStatus: "successfully_tested", page: 1, pageSize: 1 },
+        signal,
+      ),
+      fetchAgentStatus(signal),
+      fetchGitHubStatus(signal),
+    ]);
+
+    if (signal?.aborted) {
+      return;
     }
+
+    const [
+      statsRes,
+      projectsRes,
+      verifiedRes,
+      runsRes,
+      provenRunsRes,
+      agentStatusRes,
+      githubStatusRes,
+    ] = results;
+
+    if (statsRes.status === "fulfilled") {
+      setStats(statsRes.value);
+      setStatsError(false);
+    } else if (!isAbortError(statsRes.reason)) {
+      setStats(null);
+      setStatsError(true);
+      const errMsg =
+        statsRes.reason instanceof ApiClientError
+          ? statsRes.reason.message
+          : "Failed to load dashboard summary.";
+      setDashboardError(errMsg);
+    }
+
+    if (projectsRes.status === "fulfilled") {
+      setProjects(projectsRes.value.items);
+      setProjectsTotal(projectsRes.value.total);
+      setProjectsError(false);
+    } else if (!isAbortError(projectsRes.reason)) {
+      setProjects([]);
+      setProjectsTotal(null);
+      setProjectsError(true);
+    }
+
+    if (verifiedRes.status === "fulfilled") {
+      setVerifiedTotal(verifiedRes.value.total);
+      setVerifiedError(false);
+    } else if (!isAbortError(verifiedRes.reason)) {
+      setVerifiedTotal(null);
+      setVerifiedError(true);
+    }
+
+    if (runsRes.status === "fulfilled") {
+      setAgentRuns(runsRes.value.items);
+      setAgentRunsTotal(runsRes.value.total);
+      setAgentRunsError(false);
+    } else if (!isAbortError(runsRes.reason)) {
+      setAgentRuns([]);
+      setAgentRunsTotal(null);
+      setAgentRunsError(true);
+    }
+
+    if (provenRunsRes.status === "fulfilled") {
+      setProvenOutcomesTotal(provenRunsRes.value.total);
+    } else if (!isAbortError(provenRunsRes.reason)) {
+      setProvenOutcomesTotal(null);
+    }
+
+    if (agentStatusRes.status === "fulfilled") {
+      setAgentStatus(agentStatusRes.value);
+      setAgentStatusError(false);
+    } else if (!isAbortError(agentStatusRes.reason)) {
+      setAgentStatus(null);
+      setAgentStatusError(true);
+    }
+
+    if (githubStatusRes.status === "fulfilled") {
+      setGitHubStatus(githubStatusRes.value);
+      setGitHubStatusError(false);
+    } else if (!isAbortError(githubStatusRes.reason)) {
+      setGitHubStatus(null);
+      setGitHubStatusError(true);
+    }
+
+    setIsLoading(false);
   }, []);
 
   useEffect(() => {
-    void loadDashboard();
+    const controller = new AbortController();
+    void loadDashboard(controller.signal);
+    return () => controller.abort();
   }, [loadDashboard]);
 
-  const handleRefreshAll = async () => {
-    await Promise.all([refresh(), loadDashboard()]);
+  const handleRefreshAll = () => {
+    void backend.refresh();
+    void loadDashboard();
   };
 
   const handleCreateProject = async (payload: ProjectPayload) => {
@@ -131,494 +236,251 @@ export function DashboardPage({ backend }: DashboardPageProps) {
   };
 
   const handleSaveExperience = async (payload: ExperiencePayload) => {
-    if (editingExp) {
-      await updateExperience(editingExp.id, payload);
-      showToast("Engineering experience updated.", "success");
+    if (editingExperience) {
+      const updated = await updateExperience(editingExperience.id, payload);
+      setDetailExperience(updated);
+      showToast(`Experience "${updated.title}" updated.`, "success");
     } else {
-      await createExperience(payload);
-      showToast("Engineering experience recorded.", "success");
+      const created = await createExperience(payload);
+      showToast(`Experience "${created.title}" captured.`, "success");
     }
-    setEditingExp(null);
+    setEditingExperience(null);
     await loadDashboard();
   };
 
   const handleOpenExperienceDetail = async (experienceId: string) => {
     try {
-      const detail = await fetchExperience(experienceId);
-      setViewingExp(detail);
+      const full = await fetchExperience(experienceId);
+      setDetailExperience(full);
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : "Failed to open experience.",
+        error instanceof ApiClientError
+          ? error.message
+          : "Unable to load experience details.",
         "error",
       );
     }
   };
 
   const handleDeleteExperience = async () => {
-    if (!deletingExp) {
+    if (!deletingExperience) {
       return;
     }
-    setIsDeletingExp(true);
+    setIsDeleting(true);
     try {
-      await deleteExperience(deletingExp.id);
-      showToast("Engineering experience deleted.", "success");
-      setDeletingExp(null);
+      await deleteExperience(deletingExperience.id);
+      showToast(`Experience "${deletingExperience.title}" deleted.`, "success");
+      setDeletingExperience(null);
+      setDetailExperience(null);
       await loadDashboard();
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : "Failed to delete experience.",
+        error instanceof ApiClientError
+          ? error.message
+          : "Failed to delete experience.",
         "error",
       );
     } finally {
-      setIsDeletingExp(false);
+      setIsDeleting(false);
     }
   };
 
-  const isBusy = connectionState === "checking" || isRefreshing;
+  const handleCaptureExperienceAction = () => {
+    if (projects.length === 0) {
+      showToast(
+        "Create a project first so your engineering experience has a project home.",
+      );
+      setShowProjectModal(true);
+      return;
+    }
+    setEditingExperience(null);
+    setShowExperienceModal(true);
+  };
 
-  const statusBadge = (() => {
-    if (isRefreshing) {
-      return <StatusBadge variant="neutral">Refreshing Health...</StatusBadge>;
-    }
-    switch (connectionState) {
-      case "connected":
-        return (
-          <StatusBadge variant="success">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Backend Healthy
-          </StatusBadge>
-        );
-      case "degraded":
-        return (
-          <StatusBadge variant="warning">
-            <AlertTriangle className="h-3.5 w-3.5" />
-            Backend Degraded
-          </StatusBadge>
-        );
-      case "offline":
-        return (
-          <StatusBadge variant="error">
-            <AlertTriangle className="h-3.5 w-3.5" />
-            Backend Unreachable
-          </StatusBadge>
-        );
-      default:
-        return <StatusBadge variant="neutral">Checking Backend...</StatusBadge>;
-    }
-  })();
+  // Derive workspace repository & index totals strictly from loaded backend payloads.
+  const linkedProject =
+    projects.find((project) => project.github_link !== null && project.github_link !== undefined) ??
+    null;
+
+  const canFallbackLinkedCount =
+    !projectsError &&
+    projectsTotal !== null &&
+    projects.length >= projectsTotal;
+
+  const linkedRepositoriesCount = githubStatus
+    ? githubStatus.linked_repository_count
+    : canFallbackLinkedCount
+      ? projects.filter((project) => Boolean(project.github_link)).length
+      : null;
+
+  const linkedRepositoriesError =
+    githubStatus === null && !canFallbackLinkedCount && (githubStatusError || projectsError);
+
+  const indexedFilesTotal = projectsError
+    ? null
+    : projects.reduce(
+        (sum, project) => sum + (project.github_link?.indexed_files_count ?? 0),
+        0,
+      );
+
+  const indexedChunksTotal = projectsError
+    ? null
+    : projects.reduce(
+        (sum, project) =>
+          sum + (project.github_link?.indexed_chunks_count ?? 0),
+        0,
+      );
+
+  const indexedCodePartialScope =
+    !projectsError &&
+    projectsTotal !== null &&
+    projects.length < projectsTotal;
+
+  const metrics: DashboardMetricsData = {
+    totalExperiences: stats ? stats.total_experiences : null,
+    experiencesError: statsError,
+    experiencesByType: stats ? stats.experiences_by_type : null,
+    verifiedExperiences: verifiedTotal,
+    verifiedError,
+    agentRunsTotal,
+    agentRunsError,
+    provenOutcomesTotal,
+    linkedRepositories: linkedRepositoriesCount,
+    linkedRepositoriesError,
+    totalProjects: stats
+      ? stats.total_projects
+      : projectsTotal,
+    indexedFilesTotal,
+    indexedChunksTotal,
+    indexedCodePartialScope,
+    indexedCodeError: projectsError,
+    loading: isLoading,
+  };
+
+  const isBusy =
+    backend.connectionState === "checking" || backend.isRefreshing;
+  const headerBadge = getHeaderBadge(backend.connectionState);
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Dashboard"
-        description={
-          user
-            ? `Workspace summary for ${user.full_name || user.username} — live project, experience, and backend diagnostics.`
-            : "Workspace summary, live database metrics, and backend health diagnostics."
+        description="Engineering memory mission control for active knowledge, agent learning, and connected repositories."
+        badge={
+          <StatusBadge variant={headerBadge.variant}>
+            {headerBadge.label}
+          </StatusBadge>
         }
-        badge={statusBadge}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleRefreshAll()}
-              disabled={isBusy}
-              className="inline-flex items-center gap-2 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
-              />
-              {isBusy ? "Checking..." : "Refresh Health"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setProjectModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New Project
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingExp(null);
-                setExpModalOpen(true);
-              }}
-              disabled={allProjects.length === 0}
-              title={
-                allProjects.length === 0
-                  ? "Create a project first before recording an experience"
-                  : undefined
-              }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Record Experience
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleRefreshAll}
+            disabled={isBusy}
+            className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            {isBusy ? "Refreshing..." : "Refresh Workspace"}
+          </button>
         }
       />
 
-      {statsError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200"
-        >
-          {statsError}
+      {dashboardError ? (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+          {dashboardError}
         </div>
       ) : null}
 
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-7">
-        <div className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 lg:col-span-2">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-zinc-400">Total Projects</p>
-            <FolderGit2 className="h-4 w-4 text-indigo-400" />
-          </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-zinc-100">
-            {statsLoading && !stats ? "—" : (stats?.total_projects ?? 0)}
-          </p>
-          <Link
-            to="/projects"
-            className="mt-2 inline-flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300"
-          >
-            Manage projects <ArrowRight className="h-3 w-3" />
-          </Link>
-        </div>
+      {/* A. Welcome / Hero + Remember -> Recall -> Learn -> Reuse */}
+      <MemoryLifecycleHero />
 
-        <div className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 lg:col-span-2">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-zinc-400">
-              Engineering Experiences
-            </p>
-            <BrainCircuit className="h-4 w-4 text-indigo-400" />
-          </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-zinc-100">
-            {statsLoading && !stats ? "—" : (stats?.total_experiences ?? 0)}
-          </p>
-          <Link
-            to="/memories"
-            className="mt-2 inline-flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300"
-          >
-            Browse experiences <ArrowRight className="h-3 w-3" />
-          </Link>
-        </div>
+      {/* B. Key Metrics */}
+      <MissionMetricsGrid metrics={metrics} />
 
-        <div className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 sm:col-span-2 lg:col-span-3">
-          <p className="text-xs font-medium text-zinc-400">
-            Experiences by Type
-          </p>
-          <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            {EXPERIENCE_TYPE_OPTIONS.map((opt) => (
-              <div
-                key={opt.value}
-                className="flex items-center justify-between rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-2.5 py-2"
-              >
-                <span className="text-xs text-zinc-400">{opt.label}</span>
-                <span className="font-mono text-xs font-semibold text-zinc-100">
-                  {stats
-                    ? stats.experiences_by_type[opt.value]
-                    : statsLoading
-                      ? "—"
-                      : 0}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      {/* E. Quick Actions */}
+      <QuickActionsPanel
+        linkedProject={linkedProject}
+        hasProjects={projects.length > 0}
+        onCaptureExperience={handleCaptureExperienceAction}
+      />
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6">
-          <div className="flex items-center justify-between border-b border-zinc-800/80 pb-4">
-            <div className="flex items-center gap-2.5">
-              <BrainCircuit className="h-4 w-4 text-indigo-400" />
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Recently Added Experiences
-              </h2>
-            </div>
-            <Link
-              to="/memories"
-              className="text-xs text-indigo-400 hover:text-indigo-300"
-            >
-              View all
-            </Link>
-          </div>
+      {/* C & D. Recent Engineering Activity + Connected Engineering Workspace */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <EngineeringActivityFeed
+          recentExperiences={stats?.recent_experiences ?? []}
+          recentAgentRuns={agentRuns}
+          projects={projects}
+          loading={isLoading}
+          hasPartialError={statsError || agentRunsError || projectsError}
+          onSelectExperience={(experienceId) =>
+            void handleOpenExperienceDetail(experienceId)
+          }
+        />
 
-          {statsLoading && !stats ? (
-            <p className="mt-4 text-xs text-zinc-400">
-              Loading recent experiences...
-            </p>
-          ) : !stats || stats.recent_experiences.length === 0 ? (
-            <div className="mt-4 rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 p-5 text-center">
-              <p className="text-xs font-medium text-zinc-300">
-                No engineering experiences recorded yet.
-              </p>
-              <p className="mt-1 text-xs text-zinc-500">
-                Create a project and record your first technical decision, bug,
-                or verified solution.
-              </p>
-            </div>
-          ) : (
-            <div className="mt-4 space-y-2.5">
-              {stats.recent_experiences.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => void handleOpenExperienceDetail(item.id)}
-                  className="flex w-full items-start justify-between gap-3 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-4 py-3 text-left transition-colors hover:border-zinc-700"
-                >
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ExperienceTypeBadge type={item.experience_type} />
-                      <VerificationStatusBadge
-                        status={item.verification_status}
-                      />
-                    </div>
-                    <p className="truncate text-sm font-medium text-zinc-100">
-                      {item.title}
-                    </p>
-                    <p className="text-xs text-zinc-500">
-                      {item.project_name} · {formatDate(item.created_at)}
-                    </p>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6">
-          <div className="flex items-center justify-between border-b border-zinc-800/80 pb-4">
-            <div className="flex items-center gap-2.5">
-              <FolderGit2 className="h-4 w-4 text-indigo-400" />
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Recent Projects
-              </h2>
-            </div>
-            <Link
-              to="/projects"
-              className="text-xs text-indigo-400 hover:text-indigo-300"
-            >
-              View all
-            </Link>
-          </div>
-
-          {statsLoading && !stats ? (
-            <p className="mt-4 text-xs text-zinc-400">
-              Loading recent projects...
-            </p>
-          ) : !stats || stats.recent_projects.length === 0 ? (
-            <div className="mt-4 rounded-lg border border-dashed border-zinc-800 bg-zinc-950/40 p-5 text-center">
-              <p className="text-xs font-medium text-zinc-300">
-                No projects created yet.
-              </p>
-              <button
-                type="button"
-                onClick={() => setProjectModalOpen(true)}
-                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Create Project
-              </button>
-            </div>
-          ) : (
-            <div className="mt-4 space-y-2.5">
-              {stats.recent_projects.map((proj) => (
-                <Link
-                  key={proj.id}
-                  to={`/projects/${proj.id}`}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-4 py-3 transition-colors hover:border-zinc-700"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <p className="truncate text-sm font-medium text-zinc-100">
-                      {proj.name}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {proj.technologies.slice(0, 4).map((tech) => (
-                        <span
-                          key={tech}
-                          className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400"
-                        >
-                          {tech}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <p className="font-mono text-sm font-semibold text-zinc-100">
-                      {proj.experience_count}
-                    </p>
-                    <p className="text-[11px] text-zinc-500">
-                      {proj.experience_count === 1
-                        ? "experience"
-                        : "experiences"}
-                    </p>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </section>
+        <ConnectedWorkspacePanel
+          projects={projects}
+          totalProjects={projectsTotal}
+          githubStatus={githubStatus}
+          loading={isLoading}
+          error={projectsError}
+          onNewProject={() => setShowProjectModal(true)}
+        />
       </div>
 
-      <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6">
-        <div className="flex flex-col gap-3 border-b border-zinc-800/80 pb-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2.5">
-            <Activity className="h-4 w-4 text-indigo-400" />
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Backend Health &amp; API Connection
-            </h2>
-          </div>
-          <code className="max-w-full break-all rounded bg-zinc-950 px-2.5 py-1 text-xs text-zinc-400">
-            GET {API_BASE_URL}/api/health
-          </code>
-        </div>
+      {/* F. System Health — Compact Status + Expandable Technical Diagnostics */}
+      <CompactSystemHealth
+        backend={backend}
+        agentStatus={agentStatus}
+        agentStatusError={agentStatusError}
+        githubStatus={githubStatus}
+        githubStatusError={githubStatusError}
+        isCheckingIntegrations={isLoading}
+        onRefreshAll={handleRefreshAll}
+      />
 
-        {errorMessage ? (
-          <div
-            role="alert"
-            className={`mt-4 rounded-lg border p-4 text-sm ${
-              connectionState === "degraded"
-                ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
-                : "border-rose-500/30 bg-rose-500/10 text-rose-200"
-            }`}
-          >
-            <p className="font-medium">
-              {connectionState === "degraded"
-                ? "FastAPI backend is running in a degraded state."
-                : "Could not connect to the FastAPI backend."}
-            </p>
-            <p className="mt-1 text-xs opacity-90">{errorMessage}</p>
-            {connectionState === "offline" ? (
-              <p className="mt-2 font-mono text-xs opacity-80">
-                Ensure uvicorn is running on {API_BASE_URL} and CORS allows this
-                origin.
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-
-        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 p-4">
-            <p className="text-xs text-zinc-500">API Status</p>
-            <p className="mt-1.5 font-mono text-base font-semibold text-zinc-100">
-              {health ? health.status.toUpperCase() : connectionState.toUpperCase()}
-            </p>
-            <p className="mt-1 text-xs text-zinc-400">
-              {health ? `${health.service} v${health.version}` : "No response"}
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 p-4">
-            <p className="text-xs text-zinc-500">SQLite Database</p>
-            <p className="mt-1.5 font-mono text-base font-semibold text-zinc-100">
-              {health ? health.database.toUpperCase() : "UNKNOWN"}
-            </p>
-            <p className="mt-1 text-xs text-zinc-400">
-              {overview
-                ? `Dialect: ${overview.database_dialect}`
-                : "SQLAlchemy session check"}
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-zinc-500">Hindsight Memory</p>
-              {health ? (
-                <StatusBadge
-                  variant={
-                    health.hindsight === "connected"
-                      ? "success"
-                      : health.hindsight === "degraded"
-                        ? "warning"
-                        : health.hindsight === "unreachable"
-                          ? "error"
-                          : "neutral"
-                  }
-                >
-                  {health.hindsight}
-                </StatusBadge>
-              ) : null}
-            </div>
-            <p className="mt-1.5 font-mono text-base font-semibold text-zinc-100">
-              {health ? health.hindsight.toUpperCase() : "UNKNOWN"}
-            </p>
-            <p className="mt-1 text-xs text-zinc-400">
-              {health
-                ? health.hindsight === "connected"
-                  ? health.hindsight_version
-                    ? `Server v${health.hindsight_version}`
-                    : "Cloud connected"
-                  : health.hindsight === "disabled"
-                    ? "Integration disabled"
-                    : health.hindsight === "degraded"
-                      ? "Service degraded"
-                      : "Outage — SQLite active"
-                : "Awaiting health check"}
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 p-4">
-            <p className="text-xs text-zinc-500">Environment</p>
-            <p className="mt-1.5 font-mono text-base font-semibold text-zinc-100">
-              {health ? health.environment : "—"}
-            </p>
-            <p className="mt-1 text-xs text-zinc-400">
-              Latency: {latencyMs !== null ? `${latencyMs} ms` : "—"}
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 p-4">
-            <p className="text-xs text-zinc-500">Last Checked</p>
-            <p className="mt-1.5 font-mono text-base font-semibold text-zinc-100">
-              {formatTimestamp(lastCheckedAt)}
-            </p>
-            <p className="mt-1 text-xs text-zinc-400">
-              Server time: {formatTimestamp(health?.timestamp ?? null)}
-            </p>
-          </div>
-        </div>
-      </section>
-
+      {/* Preserved Modals for Direct Dashboard Capture & Inspection */}
       <ProjectFormModal
-        open={projectModalOpen}
-        onClose={() => setProjectModalOpen(false)}
+        open={showProjectModal}
+        onClose={() => setShowProjectModal(false)}
         onSubmit={handleCreateProject}
       />
 
       <ExperienceFormModal
-        open={expModalOpen}
-        projects={allProjects}
-        initialExperience={editingExp}
+        open={showExperienceModal}
+        projects={projects}
+        initialExperience={editingExperience}
         onClose={() => {
-          setExpModalOpen(false);
-          setEditingExp(null);
+          setShowExperienceModal(false);
+          setEditingExperience(null);
         }}
         onSubmit={handleSaveExperience}
       />
 
       <ExperienceDetailModal
-        experience={viewingExp}
-        onClose={() => setViewingExp(null)}
+        experience={detailExperience}
+        onClose={() => setDetailExperience(null)}
         onEdit={(exp) => {
-          setEditingExp(exp);
-          setExpModalOpen(true);
+          setDetailExperience(null);
+          setEditingExperience(exp);
+          setShowExperienceModal(true);
         }}
-        onDelete={(exp) => setDeletingExp(exp)}
+        onDelete={(exp) => setDeletingExperience(exp)}
       />
 
       <ConfirmDialog
-        open={deletingExp !== null}
+        open={Boolean(deletingExperience)}
         title="Delete Engineering Experience"
         description={
-          deletingExp
-            ? `Delete "${deletingExp.title}"? This action cannot be undone.`
+          deletingExperience
+            ? `Are you sure you want to delete "${deletingExperience.title}"? This action cannot be undone.`
             : ""
         }
         confirmLabel="Delete Experience"
-        isSubmitting={isDeletingExp}
+        isSubmitting={isDeleting}
+        onCancel={() => setDeletingExperience(null)}
         onConfirm={() => void handleDeleteExperience()}
-        onCancel={() => setDeletingExp(null)}
       />
     </div>
   );

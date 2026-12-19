@@ -22,18 +22,18 @@ import {
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ExperienceDetailModal } from "../components/experiences/ExperienceDetailModal";
 import { ExperienceFormModal } from "../components/experiences/ExperienceFormModal";
+import { ExperienceMemoryCard } from "../components/experiences/ExperienceMemoryCard";
 import { GitHubRepositoryPickerModal } from "../components/github/GitHubRepositoryPickerModal";
 import { ProjectFormModal } from "../components/projects/ProjectFormModal";
+import { Breadcrumbs } from "../components/ui/Breadcrumbs";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
-import {
-  EXPERIENCE_TYPE_OPTIONS,
-  ExperienceTypeBadge,
-  HindsightSyncBadge,
-  VerificationStatusBadge,
-} from "../components/ui/ExperienceBadges";
+import { EXPERIENCE_TYPE_OPTIONS } from "../components/ui/ExperienceBadges";
 import { PageHeader } from "../components/ui/PageHeader";
 import { StatusBadge } from "../components/ui/StatusBadge";
+import { getRepositoryIndexStatusMeta } from "../utils/statusLabels";
+import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { recordRecentItem } from "../utils/recentHistory";
 import {
   createExperience,
   deleteExperience,
@@ -69,6 +69,7 @@ export function ProjectDetailPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const { user } = useAuth();
 
   const [project, setProject] = useState<Project | null>(null);
   const [experiences, setExperiences] = useState<Experience[]>([]);
@@ -123,6 +124,20 @@ export function ProjectDetailPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!project || !user?.id) {
+      return;
+    }
+    recordRecentItem(user.id, {
+      id: `project:${project.id}`,
+      type: "project",
+      title: project.name,
+      subtitle: project.github_link?.full_name || "Project workspace",
+      breadcrumb: `Projects → ${project.name}`,
+      href: `/projects/${project.id}`,
+    });
+  }, [project, user?.id]);
 
   const handleUpdateProject = async (payload: ProjectPayload) => {
     if (!project) {
@@ -323,15 +338,12 @@ export function ProjectDetailPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <Link
-          to="/projects"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-200"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Projects
-        </Link>
-      </div>
+      <Breadcrumbs
+        items={[
+          { label: "Projects", to: "/projects" },
+          { label: project.name },
+        ]}
+      />
 
       <PageHeader
         title={project.name}
@@ -418,15 +430,31 @@ export function ProjectDetailPage() {
       </section>
 
       <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="space-y-2">
+        <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+          <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <FolderGit2 className="h-4 w-4 text-indigo-400" />
               <h2 className="text-sm font-semibold text-zinc-100">
-                Linked GitHub Repository
+                {project.github_link?.is_demo_fixture
+                  ? "Local Demo Repository Fixture"
+                  : "Linked GitHub Repository"}
               </h2>
               {project.github_link ? (
-                <StatusBadge variant="success">Read-Only Linked</StatusBadge>
+                project.github_link.is_demo_fixture ? (
+                  <StatusBadge
+                    variant="info"
+                    title="Synthetic local demo fixture (not fetched from live GitHub)."
+                  >
+                    Local Demo Fixture
+                  </StatusBadge>
+                ) : (
+                  <StatusBadge
+                    variant="success"
+                    title="DEVRECALL can inspect repository files and pull requests, and cannot modify code or PRs."
+                  >
+                    Connected (Read-Only)
+                  </StatusBadge>
+                )
               ) : (
                 <StatusBadge variant="neutral">Not Linked</StatusBadge>
               )}
@@ -435,15 +463,21 @@ export function ProjectDetailPage() {
             {project.github_link ? (
               <div className="space-y-2 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <a
-                    href={`https://github.com/${project.github_link.full_name}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 font-mono text-sm font-medium text-indigo-300 hover:text-indigo-200"
-                  >
-                    {project.github_link.full_name}
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
+                  {project.github_link.is_demo_fixture ? (
+                    <span className="inline-flex items-center gap-1.5 font-mono text-sm font-medium text-indigo-300">
+                      {project.github_link.full_name}
+                    </span>
+                  ) : (
+                    <a
+                      href={`https://github.com/${project.github_link.full_name}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 font-mono text-sm font-medium text-indigo-300 hover:text-indigo-200"
+                    >
+                      {project.github_link.full_name}
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
                   <StatusBadge
                     variant={
                       project.github_link.is_private ? "warning" : "neutral"
@@ -467,35 +501,57 @@ export function ProjectDetailPage() {
                       {project.github_link.default_branch}
                     </span>
                   ) : null}
-                  <span className="inline-flex items-center gap-1 rounded border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300">
+                  <span
+                    title="DEVRECALL can inspect repositories and pull requests, and cannot modify files, branches, or PRs."
+                    className="inline-flex items-center gap-1 rounded border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300"
+                  >
                     <ShieldCheck className="h-3 w-3" />
-                    Pull Only
+                    Read-Only Access
                   </span>
                 </div>
-                <p className="text-xs text-zinc-400">
-                  Installation #{project.github_link.installation_id} · Index
-                  status:{" "}
-                  <span className="font-mono text-zinc-300">
-                    {project.github_link.index_status}
-                  </span>
-                  {project.github_link.indexed_files_count ? (
-                    <>
-                      {" "}
-                      · {project.github_link.indexed_files_count} files /{" "}
-                      {project.github_link.indexed_chunks_count ?? 0} chunks
-                    </>
-                  ) : null}
-                  {project.github_link.last_indexed_sha ? (
-                    <>
-                      {" "}
-                      ·{" "}
-                      <span className="font-mono">
-                        {project.github_link.last_indexed_sha.slice(0, 7)}
-                      </span>
-                    </>
-                  ) : null}{" "}
-                  · Linked {formatDate(project.github_link.created_at)}
-                </p>
+                {(() => {
+                  const indexMeta = getRepositoryIndexStatusMeta(
+                    project.github_link.index_status,
+                  );
+                  return (
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                        <span>
+                          {project.github_link.is_demo_fixture
+                            ? "Local Demo Sample"
+                            : `Installation #${project.github_link.installation_id}`}
+                        </span>
+                        <span>·</span>
+                        <span>Code index:</span>
+                        <StatusBadge
+                          variant={indexMeta.variant}
+                          title={indexMeta.description}
+                        >
+                          {indexMeta.label}
+                        </StatusBadge>
+                        {project.github_link.indexed_files_count ? (
+                          <span>
+                            · {project.github_link.indexed_files_count} files /{" "}
+                            {project.github_link.indexed_chunks_count ?? 0}{" "}
+                            chunks
+                          </span>
+                        ) : null}
+                        {project.github_link.last_indexed_sha ? (
+                          <span className="font-mono">
+                            · {project.github_link.last_indexed_sha.slice(0, 7)}
+                          </span>
+                        ) : null}
+                        <span>
+                          · Linked {formatDate(project.github_link.created_at)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-500">
+                        {indexMeta.description} DEVRECALL only has read-only
+                        access and cannot modify your repository.
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 {codeSyncResult ? (
                   <p className="text-[11px] text-emerald-300/90">
@@ -525,36 +581,40 @@ export function ProjectDetailPage() {
             )}
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 xl:max-w-lg xl:justify-end">
             {project.github_link ? (
               <>
-                <button
-                  type="button"
-                  disabled={isIndexingCode}
-                  onClick={() => void handleSyncCodeIndex(false)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-600/30 disabled:opacity-60"
-                >
-                  <Database
-                    className={`h-3.5 w-3.5 ${isIndexingCode ? "animate-pulse" : ""}`}
-                  />
-                  {isIndexingCode
-                    ? "Indexing..."
-                    : project.github_link.index_status === "never_indexed"
-                      ? "Index Code"
-                      : "Sync Index"}
-                </button>
-                {project.github_link.index_status !== "never_indexed" ? (
-                  <button
-                    type="button"
-                    disabled={isIndexingCode}
-                    onClick={() => void handleSyncCodeIndex(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-60"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${isIndexingCode ? "animate-spin" : ""}`}
-                    />
-                    Full Re-index
-                  </button>
+                {!project.github_link.is_demo_fixture ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isIndexingCode}
+                      onClick={() => void handleSyncCodeIndex(false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-600/30 disabled:opacity-60"
+                    >
+                      <Database
+                        className={`h-3.5 w-3.5 ${isIndexingCode ? "animate-pulse" : ""}`}
+                      />
+                      {isIndexingCode
+                        ? "Indexing..."
+                        : project.github_link.index_status === "never_indexed"
+                          ? "Index Code"
+                          : "Sync Index"}
+                    </button>
+                    {project.github_link.index_status !== "never_indexed" ? (
+                      <button
+                        type="button"
+                        disabled={isIndexingCode}
+                        onClick={() => void handleSyncCodeIndex(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${isIndexingCode ? "animate-spin" : ""}`}
+                        />
+                        Full Re-index
+                      </button>
+                    ) : null}
+                  </>
                 ) : null}
                 {(project.github_link.indexed_chunks_count ?? 0) > 0 ? (
                   <Link
@@ -565,28 +625,34 @@ export function ProjectDetailPage() {
                     Search Code
                   </Link>
                 ) : null}
-                <Link
-                  to={`/projects/${project.id}/repository`}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
-                >
-                  <FolderGit2 className="h-3.5 w-3.5" />
-                  Explore Repository
-                </Link>
+                {!project.github_link.is_demo_fixture ? (
+                  <Link
+                    to={`/projects/${project.id}/repository`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/90 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                  >
+                    <FolderGit2 className="h-3.5 w-3.5" />
+                    Explore Repository
+                  </Link>
+                ) : null}
                 <Link
                   to={`/projects/${project.id}/pull-requests`}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
                 >
                   <GitPullRequest className="h-3.5 w-3.5" />
-                  Pull Requests
+                  {project.github_link.is_demo_fixture
+                    ? "Pull Requests (Demo Fixture)"
+                    : "Pull Requests"}
                 </Link>
-                <button
-                  type="button"
-                  onClick={() => setUnlinkDialogOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
-                >
-                  <Link2Off className="h-3.5 w-3.5" />
-                  Unlink Repository
-                </button>
+                {!project.github_link.is_demo_fixture ? (
+                  <button
+                    type="button"
+                    onClick={() => setUnlinkDialogOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+                  >
+                    <Link2Off className="h-3.5 w-3.5" />
+                    Unlink Repository
+                  </button>
+                ) : null}
               </>
             ) : (
               <button
@@ -663,89 +729,19 @@ export function ProjectDetailPage() {
         ) : (
           <div className="space-y-3">
             {experiences.map((exp) => (
-              <article
+              <ExperienceMemoryCard
                 key={exp.id}
-                className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-5 transition-colors hover:border-zinc-700/80"
-              >
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ExperienceTypeBadge type={exp.experience_type} />
-                      <VerificationStatusBadge
-                        status={exp.verification_status}
-                      />
-                      <HindsightSyncBadge status={exp.hindsight_sync_status} />
-                      <span className="text-xs text-zinc-500">
-                        Updated {formatDate(exp.updated_at)}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setViewingExp(exp)}
-                      className="text-left text-base font-medium text-zinc-100 hover:text-indigo-300"
-                    >
-                      {exp.title}
-                    </button>
-                    <p className="line-clamp-2 text-sm text-zinc-400">
-                      {exp.description}
-                    </p>
-                    {exp.technologies.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {exp.technologies.map((tech) => (
-                          <span
-                            key={tech}
-                            className="rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-300"
-                          >
-                            {tech}
-                          </span>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    {exp.hindsight_sync_status !== "synced" ? (
-                      <button
-                        type="button"
-                        disabled={syncingId === exp.id}
-                        onClick={() => void handleRetrySync(exp)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-60"
-                      >
-                        <RefreshCw
-                          className={`h-3 w-3 ${syncingId === exp.id ? "animate-spin" : ""}`}
-                        />
-                        {syncingId === exp.id ? "Syncing..." : "Retry Sync"}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => setViewingExp(exp)}
-                      className="rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-                    >
-                      View
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingExp(exp);
-                        setExpModalOpen(true);
-                      }}
-                      className="rounded-lg border border-zinc-700/80 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
-                      aria-label={`Edit ${exp.title}`}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeletingExp(exp)}
-                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20"
-                      aria-label={`Delete ${exp.title}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </article>
+                experience={exp}
+                showProjectLink={false}
+                isSyncing={syncingId === exp.id}
+                onView={setViewingExp}
+                onEdit={(item) => {
+                  setEditingExp(item);
+                  setExpModalOpen(true);
+                }}
+                onDelete={setDeletingExp}
+                onRetrySync={(item) => void handleRetrySync(item)}
+              />
             ))}
           </div>
         )}

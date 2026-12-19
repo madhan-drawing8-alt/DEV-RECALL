@@ -105,6 +105,7 @@ class ProjectGitHubLinkResponse(BaseModel):
     indexed_chunks_count: int = 0
     skipped_files_count: int = 0
     last_error: str | None = None
+    is_demo_fixture: bool = False
     created_at: datetime
     updated_at: datetime
 

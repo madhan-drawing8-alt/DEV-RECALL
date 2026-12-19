@@ -1,15 +1,31 @@
 import { useState, type FormEvent } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
+import {
+  Link,
+  Navigate,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router-dom";
+import { PasswordInput } from "../components/ui/PasswordInput";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 
 export function LoginPage() {
-  const { isAuthenticated, isLoading: authLoading, login } = useAuth();
+  const {
+    isAuthenticated,
+    isLoading: authLoading,
+    sessionNotice,
+    clearSessionNotice,
+    login,
+  } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const from =
     (location.state as { from?: string } | null)?.from || "/";
+  const resetSucceeded = searchParams.get("reset") === "success";
 
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -23,9 +39,14 @@ export function LoginPage() {
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorMessage(null);
+    clearSessionNotice();
 
-    if (!identifier.trim() || !password) {
-      setErrorMessage("Please enter your email or username and password.");
+    if (!identifier.trim()) {
+      setErrorMessage("Please enter your email or username.");
+      return;
+    }
+    if (!password) {
+      setErrorMessage("Please enter your password.");
       return;
     }
 
@@ -86,6 +107,28 @@ export function LoginPage() {
           </div>
 
           <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
+            {sessionNotice ? (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>{sessionNotice}</span>
+              </div>
+            ) : null}
+
+            {resetSucceeded && !sessionNotice ? (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-100"
+              >
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>
+                  Your password has been reset. Sign in with your new password.
+                </span>
+              </div>
+            ) : null}
+
             {errorMessage ? (
               <div
                 role="alert"
@@ -115,30 +158,44 @@ export function LoginPage() {
             </div>
 
             <div className="space-y-1.5">
-              <label
-                htmlFor="login-password"
-                className="block text-xs font-medium text-zinc-300"
-              >
-                Password
-              </label>
-              <input
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="login-password"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Password
+                </label>
+                <Link
+                  to="/forgot-password"
+                  className="text-xs font-medium text-indigo-400 hover:text-indigo-300"
+                >
+                  Forgot password?
+                </Link>
+              </div>
+              <PasswordInput
                 id="login-password"
-                type="password"
+                label="Password"
                 autoComplete="current-password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your password"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
               />
             </div>
 
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isSubmitting ? "Signing in..." : "Sign In"}
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  Signing in...
+                </>
+              ) : (
+                "Sign In"
+              )}
             </button>
           </form>
 

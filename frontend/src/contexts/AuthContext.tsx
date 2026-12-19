@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  ApiClientError,
   clearStoredToken,
   fetchCurrentUser,
   getStoredToken,
@@ -15,16 +16,37 @@ import {
   registerUser,
   setStoredToken,
   setUnauthorizedHandler,
+  updateProfile,
 } from "../services/api";
-import type { LoginPayload, RegisterPayload, User } from "../types/api";
+import type {
+  LoginPayload,
+  ProfileUpdatePayload,
+  RegisterPayload,
+  User,
+} from "../types/api";
 
 interface AuthContextValue {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  sessionNotice: string | null;
+  clearSessionNotice: () => void;
   login: (payload: LoginPayload) => Promise<User>;
   register: (payload: RegisterPayload) => Promise<User>;
   logout: () => Promise<void>;
+  updateUserProfile: (payload: ProfileUpdatePayload) => Promise<User>;
+}
+
+function formatExpirationNotice(code?: string): string {
+  switch (code) {
+    case "session_revoked":
+      return "Your session was signed out (for example, after a password change or reset). Please sign in again.";
+    case "token_expired":
+    case "session_expired":
+      return "Your session has expired. Please sign in again to continue.";
+    default:
+      return "Your session is no longer valid. Please sign in again.";
+  }
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -32,10 +54,16 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(getStoredToken()));
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
-  const handleUnauthorized = useCallback(() => {
+  const clearSessionNotice = useCallback(() => {
+    setSessionNotice(null);
+  }, []);
+
+  const handleUnauthorized = useCallback((code?: string) => {
     clearStoredToken();
     setUser(null);
+    setSessionNotice(formatExpirationNotice(code));
   }, []);
 
   useEffect(() => {
@@ -57,10 +85,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(currentUser);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           clearStoredToken();
           setUser(null);
+          if (error instanceof ApiClientError && error.status === 401) {
+            setSessionNotice(formatExpirationNotice(error.code));
+          }
         }
       })
       .finally(() => {
@@ -76,6 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const result = await loginUser(payload);
     setStoredToken(result.access_token);
     setUser(result.user);
+    setSessionNotice(null);
     return result.user;
   }, []);
 
@@ -83,6 +115,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const result = await registerUser(payload);
     setStoredToken(result.access_token);
     setUser(result.user);
+    setSessionNotice(null);
     return result.user;
   }, []);
 
@@ -96,8 +129,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       clearStoredToken();
       setUser(null);
+      setSessionNotice(null);
     }
   }, []);
+
+  const updateUserProfile = useCallback(
+    async (payload: ProfileUpdatePayload) => {
+      const updated = await updateProfile(payload);
+      setUser(updated);
+      return updated;
+    },
+    [],
+  );
 
   return (
     <AuthContext.Provider
@@ -105,9 +148,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         isAuthenticated: user !== null,
         isLoading,
+        sessionNotice,
+        clearSessionNotice,
         login,
         register,
         logout,
+        updateUserProfile,
       }}
     >
       {children}

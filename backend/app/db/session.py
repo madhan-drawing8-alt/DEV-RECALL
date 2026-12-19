@@ -1,13 +1,14 @@
 """SQLite engine, session factory, and database health helpers."""
 
 from collections.abc import Generator
+import os
 from typing import Any
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_runtime_database_settings
 from app.db.base import Base
 
 
@@ -35,6 +36,8 @@ def _build_engine(database_url: str) -> Engine:
 
 
 settings = get_settings()
+if "PYTEST_CURRENT_TEST" not in os.environ:
+    validate_runtime_database_settings(settings)
 engine = _build_engine(settings.database_url)
 SessionLocal = sessionmaker(
     bind=engine,

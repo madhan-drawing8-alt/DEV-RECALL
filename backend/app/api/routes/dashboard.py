@@ -8,13 +8,16 @@ from app.api.serializers import serialize_project
 from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.experience import EngineeringExperience
+from app.models.hindsight_sync_job import HindsightSyncJob
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.dashboard import (
     DashboardStatsResponse,
     ExperienceTypeCounts,
+    MemorySyncStats,
     RecentExperienceSummary,
 )
+from app.services.hindsight_sync import CLEANUP_OPERATION_TYPES
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -117,10 +120,50 @@ def get_dashboard_stats(
         for p in recent_proj_rows
     ]
 
+    sync_status_rows = db.execute(
+        select(
+            EngineeringExperience.hindsight_sync_status,
+            func.count(EngineeringExperience.id),
+        )
+        .join(Project, EngineeringExperience.project_id == Project.id)
+        .where(Project.owner_id == current_user.id)
+        .group_by(EngineeringExperience.hindsight_sync_status)
+    ).all()
+    sync_counts = {status_key: cnt for status_key, cnt in sync_status_rows}
+
+    pending_cleanup_count = (
+        db.scalar(
+            select(func.count())
+            .select_from(HindsightSyncJob)
+            .where(
+                HindsightSyncJob.owner_id == current_user.id,
+                HindsightSyncJob.operation_type.in_(CLEANUP_OPERATION_TYPES),
+                HindsightSyncJob.status.in_(["pending", "processing", "failed"]),
+            )
+        )
+        or 0
+    )
+
+    last_synced_at = db.scalar(
+        select(func.max(EngineeringExperience.hindsight_synced_at))
+        .join(Project, EngineeringExperience.project_id == Project.id)
+        .where(
+            Project.owner_id == current_user.id,
+            EngineeringExperience.hindsight_sync_status == "synced",
+        )
+    )
+
     return DashboardStatsResponse(
         total_projects=total_projects,
         total_experiences=total_experiences,
         experiences_by_type=ExperienceTypeCounts(**type_counts_map),
+        memory_sync=MemorySyncStats(
+            synced_count=sync_counts.get("synced", 0),
+            pending_count=sync_counts.get("pending", 0),
+            failed_count=sync_counts.get("failed", 0),
+            pending_cleanup_count=pending_cleanup_count,
+            last_synced_at=last_synced_at,
+        ),
         recent_experiences=recent_experiences,
         recent_projects=recent_projects,
     )

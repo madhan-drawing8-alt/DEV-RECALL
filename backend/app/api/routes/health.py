@@ -46,5 +46,6 @@ async def get_health(
         database=db_status,
         hindsight=hindsight_health.status,
         hindsight_version=hindsight_health.api_version,
+        demo_mode=settings.demo_mode,
         timestamp=datetime.now(timezone.utc),
     )

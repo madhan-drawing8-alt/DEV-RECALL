@@ -1,11 +1,12 @@
-"""Authentication routes for registration, login, logout, and session check."""
+"""Authentication routes for registration, login, logout, password recovery, and session check."""
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_email_service
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
 from app.core.security import (
@@ -20,10 +21,26 @@ from app.models.auth_session import AuthSession
 from app.models.user import User
 from app.schemas.auth import (
     AuthTokenResponse,
+    ChangePasswordRequest,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     LogoutResponse,
+    PasswordActionResponse,
+    ProfileUpdateRequest,
     RegisterRequest,
+    ResetPasswordRequest,
+    ResetPasswordValidateRequest,
+    ResetPasswordValidateResponse,
     UserResponse,
+)
+from app.services.email import EmailDeliveryService
+from app.services.password_recovery import (
+    change_authenticated_password,
+    consume_reset_token_and_update_password,
+    enforce_and_record_reset_rate_limit,
+    issue_password_reset_token,
+    validate_reset_token,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -166,3 +183,157 @@ def logout(
 def get_me(current_user: User = Depends(get_current_user)) -> UserResponse:
     """Return profile details for the authenticated user."""
     return UserResponse.model_validate(current_user)
+
+
+@router.patch(
+    "/me",
+    response_model=UserResponse,
+    summary="Update display name for the currently authenticated user",
+)
+def update_me(
+    payload: ProfileUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    """Update only the authenticated user's display name (email and identity are immutable)."""
+    current_user.full_name = payload.full_name
+    db.add(current_user)
+    db.commit()
+    db.refresh(current_user)
+    return UserResponse.model_validate(current_user)
+
+
+def _extract_client_ip(request: Request) -> str | None:
+    if request.client and request.client.host:
+        return request.client.host
+    return None
+
+
+@router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    summary="Request a password recovery token without enumerating accounts",
+)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    email_service: EmailDeliveryService = Depends(get_email_service),
+) -> ForgotPasswordResponse:
+    """Create a single-use hashed reset token if an active account exists and send via SMTP if configured."""
+    client_ip = _extract_client_ip(request)
+    enforce_and_record_reset_rate_limit(
+        db,
+        settings=settings,
+        email=payload.email,
+        client_ip=client_ip,
+    )
+
+    user = db.scalar(
+        select(User).where(func.lower(User.email) == payload.email.lower())
+    )
+
+    delivery_configured = email_service.is_configured
+    if user is not None and user.is_active:
+        raw_token = issue_password_reset_token(
+            db,
+            settings=settings,
+            user=user,
+            client_ip=client_ip,
+        )
+        if delivery_configured:
+            email_service.send_password_reset_email(
+                recipient_email=user.email,
+                recipient_name=user.full_name or user.username,
+                raw_token=raw_token,
+                expire_minutes=settings.password_reset_token_expire_minutes,
+            )
+
+    delivery_notice = (
+        "Check your email inbox (and spam folder) for the single-use password reset link."
+        if delivery_configured
+        else (
+            "Email delivery is not configured on this server. Ask your workspace "
+            "administrator to configure SMTP settings to deliver reset links."
+        )
+    )
+
+    return ForgotPasswordResponse(
+        message=(
+            "If an active account with that email address exists, password reset "
+            "instructions have been prepared."
+        ),
+        email_delivery_configured=delivery_configured,
+        delivery_notice=delivery_notice,
+    )
+
+
+@router.post(
+    "/reset-password/validate",
+    response_model=ResetPasswordValidateResponse,
+    summary="Validate whether a password reset token is active and unused",
+)
+def validate_password_reset_token(
+    payload: ResetPasswordValidateRequest,
+    db: Session = Depends(get_db),
+) -> ResetPasswordValidateResponse:
+    """Check whether a reset token exists, is unused, and has not expired."""
+    record = validate_reset_token(db, payload.token)
+    return ResetPasswordValidateResponse(
+        valid=True,
+        expires_at=record.expires_at,
+    )
+
+
+@router.post(
+    "/reset-password",
+    response_model=PasswordActionResponse,
+    summary="Reset password using a single-use token and revoke active sessions",
+)
+def reset_password(
+    payload: ResetPasswordRequest,
+    db: Session = Depends(get_db),
+) -> PasswordActionResponse:
+    """Consume a valid reset token, update PBKDF2 hash, and revoke all sessions."""
+    revoked_count = consume_reset_token_and_update_password(
+        db,
+        raw_token=payload.token,
+        new_password=payload.new_password,
+    )
+    return PasswordActionResponse(
+        message=(
+            "Your password has been reset and existing sessions were signed out. "
+            "Sign in with your new password."
+        ),
+        sessions_revoked=revoked_count,
+    )
+
+
+@router.post(
+    "/change-password",
+    response_model=PasswordActionResponse,
+    summary="Change password for the authenticated user and revoke other sessions",
+)
+def change_password(
+    payload: ChangePasswordRequest,
+    session_bundle: tuple[User, AuthSession] = Depends(get_current_session),
+    db: Session = Depends(get_db),
+) -> PasswordActionResponse:
+    """Verify current password, update PBKDF2 hash, and revoke other active sessions."""
+    current_user, current_session = session_bundle
+    other_revoked = change_authenticated_password(
+        db,
+        user=current_user,
+        current_session=current_session,
+        current_password=payload.current_password,
+        new_password=payload.new_password,
+    )
+    return PasswordActionResponse(
+        message=(
+            "Password updated successfully. Other active sessions have been signed out."
+            if other_revoked > 0
+            else "Password updated successfully."
+        ),
+        sessions_revoked=other_revoked,
+    )

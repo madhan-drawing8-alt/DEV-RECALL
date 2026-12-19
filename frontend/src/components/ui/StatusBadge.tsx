@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 interface BadgeProps {
   children: ReactNode;
   variant?: "neutral" | "success" | "warning" | "error" | "info";
+  title?: string;
 }
 
 const VARIANT_CLASSES: Record<NonNullable<BadgeProps["variant"]>, string> = {
@@ -13,9 +14,14 @@ const VARIANT_CLASSES: Record<NonNullable<BadgeProps["variant"]>, string> = {
   info: "border-indigo-500/30 bg-indigo-500/10 text-indigo-300",
 };
 
-export function StatusBadge({ children, variant = "neutral" }: BadgeProps) {
+export function StatusBadge({
+  children,
+  variant = "neutral",
+  title,
+}: BadgeProps) {
   return (
     <span
+      title={title}
       className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium ${VARIANT_CLASSES[variant]}`}
     >
       {children}

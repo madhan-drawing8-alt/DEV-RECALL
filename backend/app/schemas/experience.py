@@ -123,11 +123,16 @@ class ExperienceResponse(BaseModel):
     technologies: list[str]
     verification_status: VerificationStatus
     resolution: str | None
+    source_type: str = "manual"
     source_ref: str | None
+    source_url: str | None = None
+    external_id: str | None = None
+    content_hash: str | None = None
     hindsight_memory_id: str | None = None
     hindsight_synced_at: datetime | None = None
     hindsight_sync_status: str = "pending"
     hindsight_sync_error: str | None = None
+    sync_revision: int = 1
     created_at: datetime
     updated_at: datetime
 

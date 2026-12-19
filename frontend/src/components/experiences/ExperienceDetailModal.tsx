@@ -1,6 +1,8 @@
+import { useEffect } from "react";
 import {
   Calendar,
   Code2,
+  ExternalLink,
   FolderGit2,
   Pencil,
   RefreshCw,
@@ -8,10 +10,15 @@ import {
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
 import type { Experience } from "../../types/api";
+import { recordRecentItem } from "../../utils/recentHistory";
+import { extractRecordedOutcome } from "../../utils/statusLabels";
+import { Breadcrumbs } from "../ui/Breadcrumbs";
 import {
   ExperienceTypeBadge,
   HindsightSyncBadge,
+  RecordedOutcomeBadge,
   VerificationStatusBadge,
 } from "../ui/ExperienceBadges";
 
@@ -40,9 +47,27 @@ export function ExperienceDetailModal({
   onDelete,
   onRetrySync,
 }: ExperienceDetailModalProps) {
+  const { user } = useAuth();
+
+  useEffect(() => {
+    if (!experience || !user?.id) {
+      return;
+    }
+    recordRecentItem(user.id, {
+      id: `memory:${experience.id}`,
+      type: "memory",
+      title: experience.title,
+      subtitle: experience.project_name,
+      breadcrumb: `Engineering Memories → ${experience.project_name} → ${experience.title}`,
+      href: `/memories?experienceId=${encodeURIComponent(experience.id)}`,
+    });
+  }, [experience, user?.id]);
+
   if (!experience) {
     return null;
   }
+
+  const recordedOutcome = extractRecordedOutcome(experience);
 
   return (
     <div
@@ -52,11 +77,29 @@ export function ExperienceDetailModal({
       aria-labelledby="exp-detail-title"
     >
       <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-zinc-800 bg-[#10131a] p-6 shadow-xl">
+        <div className="mb-3">
+          <Breadcrumbs
+            items={[
+              {
+                label: "Engineering Memories",
+                to: "/memories",
+              },
+              {
+                label: experience.project_name,
+                to: `/projects/${experience.project_id}`,
+              },
+              { label: experience.title },
+            ]}
+          />
+        </div>
         <div className="flex items-start justify-between gap-4 border-b border-zinc-800/80 pb-4">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <ExperienceTypeBadge type={experience.experience_type} />
               <VerificationStatusBadge status={experience.verification_status} />
+              {recordedOutcome ? (
+                <RecordedOutcomeBadge outcome={recordedOutcome} />
+              ) : null}
               <HindsightSyncBadge status={experience.hindsight_sync_status} />
               <Link
                 to={`/projects/${experience.project_id}`}
@@ -146,13 +189,29 @@ export function ExperienceDetailModal({
             </div>
           ) : null}
 
-          {experience.source_ref ? (
-            <div className="flex items-center gap-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-3.5 py-2.5 text-xs">
-              <Code2 className="h-4 w-4 shrink-0 text-indigo-400" />
-              <span className="text-zinc-400">Source Reference:</span>
-              <code className="break-all font-mono text-zinc-200">
-                {experience.source_ref}
-              </code>
+          {experience.source_ref || experience.source_url ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-3.5 py-2.5 text-xs">
+              <div className="flex min-w-0 items-center gap-2">
+                <Code2 className="h-4 w-4 shrink-0 text-indigo-400" />
+                <span className="text-zinc-400">
+                  Source{experience.source_type ? ` (${experience.source_type})` : ""}:
+                </span>
+                <code className="break-all font-mono text-zinc-200">
+                  {experience.source_ref || experience.source_url}
+                </code>
+              </div>
+              {experience.source_url &&
+              experience.source_url.startsWith("https://") ? (
+                <a
+                  href={experience.source_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1 text-indigo-300 hover:text-indigo-200"
+                >
+                  Open Source
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : null}
             </div>
           ) : null}
 

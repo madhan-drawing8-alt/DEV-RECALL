@@ -13,6 +13,7 @@ from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.experience import EngineeringExperience
 from app.models.github import GitHubRepositoryLink
+from app.models.hindsight_sync_job import HindsightSyncJob
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.project import (
@@ -26,6 +27,7 @@ from app.services.hindsight import (
     build_project_bank_id,
     resolve_project_bank_id,
 )
+from app.services.hindsight_sync import HindsightSyncCoordinator
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -279,6 +281,44 @@ async def delete_project(
     """Delete a project from SQLite first, then clean up its Hindsight bank."""
     project = get_owned_project_or_404(db, project_id, current_user.id)
     bank_id = project.hindsight_bank_id
+
+    has_synced_memories = db.scalar(
+        select(EngineeringExperience.id).where(
+            EngineeringExperience.project_id == project_id,
+            (
+                EngineeringExperience.hindsight_memory_id.is_not(None)
+                | (EngineeringExperience.hindsight_sync_status == "synced")
+            ),
+        )
+    )
+    has_existing_jobs = False
+    if bank_id:
+        has_existing_jobs = (
+            db.scalar(
+                select(HindsightSyncJob.id).where(
+                    (HindsightSyncJob.project_id == project_id)
+                    | (HindsightSyncJob.bank_id == bank_id)
+                )
+            )
+            is not None
+        )
+
+    coordinator = HindsightSyncCoordinator(hindsight_service=hindsight_service)
+    bank_job_id: str | None = None
+    if bank_id and (
+        hindsight_service.is_enabled
+        or has_synced_memories is not None
+        or has_existing_jobs
+    ):
+        bank_job = coordinator.enqueue_delete_project_bank(
+            db,
+            owner_id=current_user.id,
+            project_id=project_id,
+            bank_id=bank_id,
+        )
+        db.flush()
+        bank_job_id = bank_job.id
+
     db.execute(
         text("DELETE FROM code_chunks_fts WHERE project_id = :project_id"),
         {"project_id": project_id},
@@ -286,7 +326,7 @@ async def delete_project(
     db.delete(project)
     db.commit()
 
-    if bank_id:
-        await hindsight_service.delete_project_bank(bank_id)
+    if bank_job_id is not None:
+        await coordinator.process_job_now(db, bank_job_id, ignore_retry_schedule=True)
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)

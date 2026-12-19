@@ -14,6 +14,7 @@ export interface HealthResponse {
   database: DatabaseStatus;
   hindsight: HindsightConnectionStatus;
   hindsight_version: string | null;
+  demo_mode?: boolean;
   timestamp: string;
 }
 
@@ -59,6 +60,40 @@ export interface RegisterPayload {
 export interface LoginPayload {
   identifier: string;
   password: string;
+}
+
+export interface ForgotPasswordPayload {
+  email: string;
+}
+
+export interface ForgotPasswordResponse {
+  message: string;
+  email_delivery_configured: boolean;
+  delivery_notice: string;
+}
+
+export interface ResetPasswordValidateResponse {
+  valid: boolean;
+  expires_at: string;
+}
+
+export interface ResetPasswordPayload {
+  token: string;
+  new_password: string;
+}
+
+export interface ChangePasswordPayload {
+  current_password: string;
+  new_password: string;
+}
+
+export interface PasswordActionResponse {
+  message: string;
+  sessions_revoked: number;
+}
+
+export interface ProfileUpdatePayload {
+  full_name: string;
 }
 
 export interface Project {
@@ -114,11 +149,16 @@ export interface Experience {
   technologies: string[];
   verification_status: VerificationStatus;
   resolution: string | null;
+  source_type?: string;
   source_ref: string | null;
+  source_url?: string | null;
+  external_id?: string | null;
+  content_hash?: string | null;
   hindsight_memory_id: string | null;
   hindsight_synced_at: string | null;
   hindsight_sync_status: HindsightSyncStatus;
   hindsight_sync_error: string | null;
+  sync_revision?: number;
   created_at: string;
   updated_at: string;
 }
@@ -197,10 +237,19 @@ export interface RecentExperienceSummary {
   updated_at: string;
 }
 
+export interface MemorySyncStats {
+  synced_count: number;
+  pending_count: number;
+  failed_count: number;
+  pending_cleanup_count: number;
+  last_synced_at: string | null;
+}
+
 export interface DashboardStatsResponse {
   total_projects: number;
   total_experiences: number;
   experiences_by_type: ExperienceTypeCounts;
+  memory_sync?: MemorySyncStats;
   recent_experiences: RecentExperienceSummary[];
   recent_projects: Project[];
 }
@@ -437,6 +486,7 @@ export interface ProjectGitHubLink {
   indexed_chunks_count?: number;
   skipped_files_count?: number;
   last_error: string | null;
+  is_demo_fixture?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -582,6 +632,7 @@ export interface PullRequestSummary {
   updated_at: string | null;
   merged_at: string | null;
   body_preview: string | null;
+  is_demo_fixture?: boolean;
 }
 
 export interface PullRequestListResponse {
@@ -591,6 +642,9 @@ export interface PullRequestListResponse {
   items: PullRequestSummary[];
   page: number;
   page_size: number;
+  is_demo_fixture?: boolean;
+  data_source?: "github_api" | "synthetic_demo_fixture";
+  fixture_notice?: string | null;
 }
 
 export interface PullRequestChangedFile {
@@ -623,6 +677,9 @@ export interface PullRequestDetailResponse {
   deletions: number;
   changed_files_count: number;
   changed_files: PullRequestChangedFile[];
+  is_demo_fixture?: boolean;
+  data_source?: "github_api" | "synthetic_demo_fixture";
+  fixture_notice?: string | null;
 }
 
 export interface PullRequestAnalyzeRequest {
@@ -671,5 +728,121 @@ export interface PullRequestAnalyzeResponse {
   private_code_consented: boolean;
   llm_provider: string;
   llm_model: string;
+  is_demo_fixture?: boolean;
+  data_source?: "github_api" | "synthetic_demo_fixture";
+  fixture_notice?: string | null;
   read_only_notice: string;
+}
+
+export type IngestionSourceType =
+  | "manual_notes"
+  | "github_pr"
+  | "agent_capture"
+  | "document_upload";
+export type DocumentUploadType = "md" | "txt" | "pdf";
+export type IngestionCandidateStatus =
+  | "pending_review"
+  | "approved"
+  | "rejected"
+  | "failed";
+export type NormalizationConfidence = "high" | "medium" | "low";
+
+export interface DocumentProvenance {
+  document_id: string;
+  original_filename: string;
+  document_type: DocumentUploadType;
+  mime_type: string;
+  size_bytes: number;
+  document_sha256: string;
+  content_hash: string;
+  extracted_chars: number;
+  truncated: boolean;
+  page_count: number | null;
+  uploaded_at: string;
+}
+
+export interface NormalizedExperienceDraft {
+  title: string;
+  experience_type: ExperienceType;
+  description: string;
+  problem_context: string | null;
+  implementation_details: string | null;
+  technologies: string[];
+  resolution: string | null;
+  confidence: NormalizationConfidence;
+}
+
+export interface DuplicateWarning {
+  has_duplicate: boolean;
+  match_reason: "content_hash" | "external_id" | null;
+  existing_candidate_id: string | null;
+  existing_candidate_status: string | null;
+  existing_experience_id: string | null;
+  existing_experience_title: string | null;
+  message: string | null;
+}
+
+export interface IngestionCandidate {
+  id: string;
+  project_id: string;
+  project_name: string;
+  author_id: string;
+  source_type: IngestionSourceType | string;
+  source_ref: string | null;
+  source_url: string | null;
+  external_id: string | null;
+  title: string | null;
+  raw_content: string;
+  normalized_payload: NormalizedExperienceDraft | null;
+  content_hash: string;
+  status: IngestionCandidateStatus | string;
+  confidence: NormalizationConfidence | string | null;
+  normalization_error: string | null;
+  review_notes: string | null;
+  approved_experience_id: string | null;
+  reviewed_at: string | null;
+  document_metadata?: DocumentProvenance | null;
+  duplicate_warning: DuplicateWarning;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaginatedIngestionCandidatesResponse {
+  items: IngestionCandidate[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface IngestionCandidateCreatePayload {
+  source_type: IngestionSourceType;
+  raw_content?: string | null;
+  title?: string | null;
+  source_ref?: string | null;
+  source_url?: string | null;
+  external_id?: string | null;
+  normalize_with_ai?: boolean;
+  draft?: NormalizedExperienceDraft | null;
+  pr_number?: number | null;
+  include_pr_diffs?: boolean;
+  allow_private_code_llm_disclosure?: boolean;
+  agent_run_id?: string | null;
+}
+
+export interface IngestionCandidateUpdatePayload {
+  title?: string;
+  experience_type?: ExperienceType;
+  description?: string;
+  problem_context?: string | null;
+  implementation_details?: string | null;
+  technologies?: string[];
+  resolution?: string | null;
+  confidence?: NormalizationConfidence;
+  review_notes?: string | null;
+}
+
+export interface IngestionApproveResponse {
+  candidate: IngestionCandidate;
+  experience: Experience;
+  already_approved: boolean;
 }

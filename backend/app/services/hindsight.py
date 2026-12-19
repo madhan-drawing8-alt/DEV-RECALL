@@ -55,6 +55,9 @@ class SyncOperationResult:
     synced_at: datetime | None = None
     error: str | None = None
     disabled: bool = False
+    error_category: str | None = None
+    retryable: bool = True
+    already_missing: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,30 @@ def build_project_bank_id(owner_id: str, project_id: str) -> str:
     return f"devrecall-u-{clean_owner}-p-{clean_project}"
 
 
+def build_demo_project_bank_id(
+    owner_id: str,
+    project_id: str,
+    *,
+    prefix: str = "devrecall-demo",
+) -> str:
+    """Return an isolated demo Hindsight bank ID that never collides with real banks."""
+    clean_prefix = (prefix or "devrecall-demo").strip().lower().strip("-")
+    if not clean_prefix or clean_prefix == "devrecall" or "demo" not in clean_prefix:
+        clean_prefix = "devrecall-demo"
+    clean_owner = owner_id.strip()
+    clean_project = project_id.strip()
+    if not clean_owner or not clean_project:
+        raise ValueError("Both owner_id and project_id are required for demo bank isolation.")
+    return f"{clean_prefix}-u-{clean_owner}-p-{clean_project}"
+
+
+def is_demo_bank_id(bank_id: str | None) -> bool:
+    """Return True only when bank_id follows the isolated demo bank prefix convention."""
+    if not bank_id:
+        return False
+    return "-u-" in bank_id and "-p-" in bank_id and "demo" in bank_id.split("-u-", 1)[0]
+
+
 def build_experience_document_id(experience_id: str) -> str:
     """Return a deterministic Hindsight document ID for an engineering experience."""
     clean_id = experience_id.strip()
@@ -114,6 +141,14 @@ def resolve_project_bank_id(project: Project, owner_id: str) -> str:
     """Resolve and validate the project's Hindsight bank ID for the given owner."""
     if project.owner_id != owner_id:
         raise PermissionError("Cannot resolve Hindsight bank for an unowned project.")
+    demo_prefix = get_settings().demo_bank_prefix
+    demo_expected = build_demo_project_bank_id(owner_id, project.id, prefix=demo_prefix)
+    if project.hindsight_bank_id and project.hindsight_bank_id == demo_expected:
+        return project.hindsight_bank_id
+    if is_demo_bank_id(project.hindsight_bank_id) and project.hindsight_bank_id.endswith(
+        f"-u-{owner_id}-p-{project.id}"
+    ):
+        return project.hindsight_bank_id
     expected = build_project_bank_id(owner_id, project.id)
     if project.hindsight_bank_id and project.hindsight_bank_id == expected:
         return project.hindsight_bank_id
@@ -219,6 +254,37 @@ def apply_sync_result(
     else:
         experience.hindsight_sync_status = "failed"
         experience.hindsight_sync_error = result.error or "Hindsight sync failed."
+
+
+def _classify_exception(
+    exc: Exception,
+    *,
+    for_delete: bool = False,
+) -> tuple[str, bool, bool]:
+    """Classify a Hindsight exception as (category, retryable, already_missing)."""
+    status_code = getattr(exc, "status", None)
+    if status_code is None:
+        resp = getattr(exc, "response", None)
+        status_code = getattr(resp, "status_code", None)
+
+    if isinstance(status_code, int):
+        if for_delete and status_code == 404:
+            return "already_missing", False, True
+        if status_code == 429:
+            return "rate_limited", True, False
+        if status_code in {408, 425} or status_code >= 500:
+            return "server_error", True, False
+        if 400 <= status_code < 500:
+            return "permanent_client_error", False, False
+
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError, OSError)):
+        return "transient_network", True, False
+
+    type_name = type(exc).__name__.lower()
+    if "timeout" in type_name or "connect" in type_name or "network" in type_name:
+        return "transient_network", True, False
+
+    return "unexpected_error", True, False
 
 
 def _sanitize_error(exc: Exception, api_key: str | None) -> str:
@@ -372,6 +438,7 @@ class HindsightService:
             )
         except Exception as exc:
             error_msg = _sanitize_error(exc, api_key)
+            category, retryable, _ = _classify_exception(exc)
             logger.warning(
                 "Hindsight bank provisioning failed for bank %s: %s",
                 bank_id,
@@ -381,6 +448,8 @@ class HindsightService:
                 success=False,
                 bank_id=bank_id,
                 error=error_msg,
+                error_category=category,
+                retryable=retryable,
             )
 
     async def retain_experience(
@@ -400,6 +469,8 @@ class HindsightService:
                 document_id=document_id,
                 error="Hindsight integration is disabled.",
                 disabled=True,
+                error_category="disabled",
+                retryable=True,
             )
 
         api_key = self._secret_api_key()
@@ -424,6 +495,8 @@ class HindsightService:
                     bank_id=bank_id,
                     document_id=document_id,
                     error="Hindsight retain returned success=false.",
+                    error_category="server_error",
+                    retryable=True,
                 )
 
             return SyncOperationResult(
@@ -434,6 +507,7 @@ class HindsightService:
             )
         except Exception as exc:
             error_msg = _sanitize_error(exc, api_key)
+            category, retryable, _ = _classify_exception(exc)
             logger.warning(
                 "Hindsight retain failed for experience %s in bank %s: %s",
                 experience.id,
@@ -445,6 +519,8 @@ class HindsightService:
                 bank_id=bank_id,
                 document_id=document_id,
                 error=error_msg,
+                error_category=category,
+                retryable=retryable,
             )
 
     async def delete_experience_memory(
@@ -461,6 +537,8 @@ class HindsightService:
                 document_id=document_id,
                 error="Hindsight integration is disabled.",
                 disabled=True,
+                error_category="disabled",
+                retryable=True,
             )
 
         api_key = self._secret_api_key()
@@ -477,6 +555,8 @@ class HindsightService:
                     document_id=document_id,
                     error=getattr(response, "message", None)
                     or "Hindsight delete_document returned success=false.",
+                    error_category="server_error",
+                    retryable=True,
                 )
             return SyncOperationResult(
                 success=True,
@@ -485,6 +565,17 @@ class HindsightService:
                 synced_at=datetime.now(timezone.utc),
             )
         except Exception as exc:
+            category, retryable, already_missing = _classify_exception(
+                exc, for_delete=True
+            )
+            if already_missing:
+                return SyncOperationResult(
+                    success=True,
+                    bank_id=bank_id,
+                    document_id=document_id,
+                    synced_at=datetime.now(timezone.utc),
+                    already_missing=True,
+                )
             error_msg = _sanitize_error(exc, api_key)
             logger.warning(
                 "Hindsight delete_document failed for %s in bank %s: %s",
@@ -497,6 +588,8 @@ class HindsightService:
                 bank_id=bank_id,
                 document_id=document_id,
                 error=error_msg,
+                error_category=category,
+                retryable=retryable,
             )
 
     async def delete_project_bank(self, bank_id: str) -> SyncOperationResult:
@@ -507,6 +600,8 @@ class HindsightService:
                 bank_id=bank_id,
                 error="Hindsight integration is disabled.",
                 disabled=True,
+                error_category="disabled",
+                retryable=True,
             )
 
         api_key = self._secret_api_key()
@@ -519,6 +614,16 @@ class HindsightService:
                 synced_at=datetime.now(timezone.utc),
             )
         except Exception as exc:
+            category, retryable, already_missing = _classify_exception(
+                exc, for_delete=True
+            )
+            if already_missing:
+                return SyncOperationResult(
+                    success=True,
+                    bank_id=bank_id,
+                    synced_at=datetime.now(timezone.utc),
+                    already_missing=True,
+                )
             error_msg = _sanitize_error(exc, api_key)
             logger.warning(
                 "Hindsight adelete_bank failed for bank %s: %s",
@@ -529,6 +634,8 @@ class HindsightService:
                 success=False,
                 bank_id=bank_id,
                 error=error_msg,
+                error_category=category,
+                retryable=retryable,
             )
 
     async def recall_memories(

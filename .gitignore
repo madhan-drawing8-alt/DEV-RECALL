@@ -8,9 +8,12 @@ __pycache__/
 *.db-*
 *.sqlite
 *.sqlite3
+*.pem
+*.key
 .env
 .env.*
 !.env.example
+!.env.demo.example
 
 # Node / Frontend
 node_modules/

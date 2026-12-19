@@ -37,6 +37,7 @@ from app.services.hindsight import (
     apply_sync_result,
     resolve_project_bank_id,
 )
+from app.services.hindsight_sync import HindsightSyncCoordinator
 from app.services.llm import LLMProvider
 
 XML_TAG_BREAKOUT_PATTERN = re.compile(
@@ -911,6 +912,8 @@ class AgentService:
 
         saved_experience: EngineeringExperience | None = None
         saved_project: Project | None = None
+        coordinator = HindsightSyncCoordinator(hindsight_service=self._hindsight)
+        outcome_retain_job_id: str | None = None
 
         if payload.target_experience_id:
             row = db.execute(
@@ -939,11 +942,23 @@ class AgentService:
             # Only mark verified when the developer explicitly confirms successfully_tested.
             if payload.outcome_status == "successfully_tested":
                 saved_experience.verification_status = "verified"
+            saved_experience.sync_revision = (saved_experience.sync_revision or 1) + 1
             saved_experience.hindsight_sync_status = "pending"
             saved_experience.hindsight_sync_error = None
             run.outcome_experience_id = saved_experience.id
             db.add(saved_experience)
             db.add(run)
+            db.flush()
+            if saved_project is not None:
+                retain_job = coordinator.enqueue_retain(
+                    db,
+                    saved_experience,
+                    saved_project,
+                    current_user.id,
+                    reset_to_pending=True,
+                )
+                db.flush()
+                outcome_retain_job_id = retain_job.id
             db.commit()
             db.refresh(saved_experience)
             db.refresh(run)
@@ -983,11 +998,21 @@ class AgentService:
                 source_type="agent_outcome",
                 source_ref=f"agent-run:{run.id}",
                 hindsight_sync_status="pending",
+                sync_revision=1,
             )
             db.add(saved_experience)
             db.flush()
             run.outcome_experience_id = saved_experience.id
             db.add(run)
+            retain_job = coordinator.enqueue_retain(
+                db,
+                saved_experience,
+                saved_project,
+                current_user.id,
+                reset_to_pending=True,
+            )
+            db.flush()
+            outcome_retain_job_id = retain_job.id
             db.commit()
             db.refresh(saved_experience)
             db.refresh(run)
@@ -997,30 +1022,16 @@ class AgentService:
             db.refresh(run)
 
         if saved_experience is not None and saved_project is not None:
-            bank_id = resolve_project_bank_id(saved_project, current_user.id)
-            if saved_project.hindsight_bank_id != bank_id:
-                saved_project.hindsight_bank_id = bank_id
-                db.add(saved_project)
-                db.commit()
-                db.refresh(saved_project)
-
-            bank_res = await self._hindsight.ensure_project_bank(
-                saved_project, current_user.id
-            )
-            if not bank_res.success and not bank_res.disabled:
-                apply_sync_result(saved_experience, saved_project, bank_res)
-                db.add(saved_experience)
-                db.commit()
-                db.refresh(saved_experience)
-            else:
-                sync_res = await self._hindsight.retain_experience(
-                    saved_experience, saved_project, current_user.id
+            if outcome_retain_job_id is not None:
+                await coordinator.process_job_now(
+                    db, outcome_retain_job_id, ignore_retry_schedule=True
                 )
-                apply_sync_result(saved_experience, saved_project, sync_res)
-                db.add(saved_project)
-                db.add(saved_experience)
-                db.commit()
-                db.refresh(saved_experience)
+            else:
+                await coordinator.sync_experience_now(
+                    db, saved_experience, saved_project, current_user.id
+                )
+            db.refresh(saved_experience)
+            db.refresh(saved_project)
 
         proj_name: str | None = saved_project.name if saved_project is not None else None
         if proj_name is None and run.project_id:

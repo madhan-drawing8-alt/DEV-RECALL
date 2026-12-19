@@ -10,6 +10,9 @@ from app.models.github import (
     GitHubOAuthState,
     GitHubRepositoryLink,
 )
+from app.models.hindsight_sync_job import HindsightSyncJob
+from app.models.ingestion import IngestionCandidate
+from app.models.password_reset import PasswordResetAttempt, PasswordResetToken
 from app.models.project import Project
 from app.models.user import User
 
@@ -18,6 +21,8 @@ __all__ = [
     "AuthSession",
     "IndexedRepositoryFile",
     "IndexedCodeChunk",
+    "PasswordResetAttempt",
+    "PasswordResetToken",
     "User",
     "Project",
     "EngineeringExperience",
@@ -25,4 +30,6 @@ __all__ = [
     "GitHubConnection",
     "GitHubInstallation",
     "GitHubRepositoryLink",
+    "HindsightSyncJob",
+    "IngestionCandidate",
 ]

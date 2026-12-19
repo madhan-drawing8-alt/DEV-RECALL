@@ -3,13 +3,15 @@ import {
   ArrowRight,
   Calendar,
   ExternalLink,
+  FileCode2,
   FolderGit2,
   GitBranch,
+  GitPullRequest,
   Pencil,
   Plus,
   Trash2,
 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ProjectFormModal } from "../components/projects/ProjectFormModal";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { PageHeader } from "../components/ui/PageHeader";
@@ -35,6 +37,12 @@ function formatDate(iso: string): string {
 
 export function ProjectsPage() {
   const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const intentParam = searchParams.get("intent");
+  const intent =
+    intentParam === "explorer" || intentParam === "pull-requests"
+      ? intentParam
+      : null;
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [total, setTotal] = useState(0);
@@ -128,6 +136,41 @@ export function ProjectsPage() {
           </button>
         }
       />
+
+      {intent ? (
+        <div className="flex flex-col gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs text-indigo-100 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            {intent === "explorer" ? (
+              <FileCode2 className="mt-0.5 h-4 w-4 shrink-0 text-indigo-300" />
+            ) : (
+              <GitPullRequest className="mt-0.5 h-4 w-4 shrink-0 text-indigo-300" />
+            )}
+            <div>
+              <p className="font-semibold">
+                {intent === "explorer"
+                  ? "Select a project to open Repository Explorer"
+                  : "Select a project to inspect Pull Requests"}
+              </p>
+              <p className="mt-0.5 text-indigo-200/80">
+                {intent === "explorer"
+                  ? "Choose any project with a linked GitHub repository below to browse branches and source files."
+                  : "Choose any project with a linked GitHub repository below to inspect pull requests against engineering memory."}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = new URLSearchParams(searchParams);
+              next.delete("intent");
+              setSearchParams(next, { replace: true });
+            }}
+            className="shrink-0 self-start rounded-md border border-indigo-400/30 bg-indigo-950/50 px-2.5 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-900/60 sm:self-auto"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {errorMessage ? (
         <div
@@ -232,7 +275,30 @@ export function ProjectsPage() {
                     ) : null}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {intent === "explorer" && project.github_link ? (
+                      <Link
+                        to={`/projects/${project.id}/repository`}
+                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                      >
+                        <FileCode2 className="h-3.5 w-3.5" />
+                        Open Explorer
+                      </Link>
+                    ) : null}
+                    {intent === "pull-requests" && project.github_link ? (
+                      <Link
+                        to={`/projects/${project.id}/pull-requests`}
+                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                      >
+                        <GitPullRequest className="h-3.5 w-3.5" />
+                        Inspect PRs
+                      </Link>
+                    ) : null}
+                    {intent && !project.github_link ? (
+                      <span className="text-[11px] text-amber-300/90">
+                        Link repo first
+                      </span>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => {

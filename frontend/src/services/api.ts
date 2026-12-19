@@ -6,6 +6,7 @@ import type {
   AgentStatusResponse,
   AuthTokenResponse,
   BatchSyncResponse,
+  ChangePasswordPayload,
   CodeIndexStatusResponse,
   CodeIndexSyncRequest,
   CodeIndexSyncResponse,
@@ -14,6 +15,8 @@ import type {
   Experience,
   ExperiencePayload,
   ExperienceType,
+  ForgotPasswordPayload,
+  ForgotPasswordResponse,
   GitHubBranchesResponse,
   GitHubConnectUrlResponse,
   GitHubDisconnectResponse,
@@ -24,10 +27,18 @@ import type {
   GitHubTreeResponse,
   HealthResponse,
   IndexedFilesResponse,
+  IngestionApproveResponse,
+  IngestionCandidate,
+  IngestionCandidateCreatePayload,
+  IngestionCandidateStatus,
+  IngestionCandidateUpdatePayload,
   LoginPayload,
   PaginatedAgentRunsResponse,
   PaginatedExperiencesResponse,
+  PaginatedIngestionCandidatesResponse,
   PaginatedProjectsResponse,
+  PasswordActionResponse,
+  ProfileUpdatePayload,
   Project,
   ProjectGitHubLink,
   ProjectGitHubLinkPayload,
@@ -39,9 +50,12 @@ import type {
   RecallBudget,
   RecallSearchResponse,
   RegisterPayload,
+  ResetPasswordPayload,
+  ResetPasswordValidateResponse,
   SearchResponse,
   SystemOverviewResponse,
   User,
+  VerificationStatus,
 } from "../types/api";
 
 const rawBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
@@ -49,9 +63,11 @@ export const API_BASE_URL = rawBaseUrl.replace(/\/+$/, "");
 
 const TOKEN_STORAGE_KEY = "devrecall_access_token";
 
-let unauthorizedHandler: (() => void) | null = null;
+let unauthorizedHandler: ((code?: string) => void) | null = null;
 
-export function setUnauthorizedHandler(handler: (() => void) | null): void {
+export function setUnauthorizedHandler(
+  handler: ((code?: string) => void) | null,
+): void {
   unauthorizedHandler = handler;
 }
 
@@ -82,34 +98,51 @@ export function clearStoredToken(): void {
 export class ApiClientError extends Error {
   readonly status?: number;
   readonly code?: string;
+  readonly details?: unknown;
 
-  constructor(message: string, status?: number, code?: string) {
+  constructor(
+    message: string,
+    status?: number,
+    code?: string,
+    details?: unknown,
+  ) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
 async function parseErrorMessage(response: Response): Promise<{
   message: string;
   code?: string;
+  details?: unknown;
 }> {
   let message = `Request failed with status ${response.status}`;
   let code: string | undefined;
+  let details: unknown;
   try {
     const errorBody = (await response.json()) as {
       error?: {
         code?: string;
         message?: string;
-        details?: Array<{ msg?: string; loc?: Array<string | number> }>;
+        details?: unknown;
       };
     };
     if (errorBody.error?.code) {
       code = errorBody.error.code;
     }
-    if (errorBody.error?.details && errorBody.error.details.length > 0) {
-      const firstDetail = errorBody.error.details[0];
+    if (errorBody.error?.details !== undefined) {
+      details = errorBody.error.details;
+    }
+    if (
+      Array.isArray(errorBody.error?.details) &&
+      errorBody.error.details.length > 0
+    ) {
+      const firstDetail = errorBody.error.details[0] as
+        | { msg?: string; loc?: Array<string | number> }
+        | undefined;
       if (firstDetail?.msg) {
         const field = firstDetail.loc?.[firstDetail.loc.length - 1];
         const cleaned = firstDetail.msg.replace(/^Value error,\s*/i, "");
@@ -123,7 +156,7 @@ async function parseErrorMessage(response: Response): Promise<{
   } catch {
     // Keep fallback status message when response body is not JSON.
   }
-  return { message, code };
+  return { message, code, details };
 }
 
 interface RequestOptions {
@@ -161,16 +194,52 @@ async function requestJson<T>(
   });
 
   if (!response.ok) {
-    const { message, code } = await parseErrorMessage(response);
+    const { message, code, details } = await parseErrorMessage(response);
     const isGitHubTokenError = Boolean(code && code.startsWith("github_"));
     if (response.status === 401 && auth && !isGitHubTokenError) {
-      unauthorizedHandler?.();
+      unauthorizedHandler?.(code);
     }
-    throw new ApiClientError(message, response.status, code);
+    throw new ApiClientError(message, response.status, code, details);
   }
 
   if (response.status === 204) {
     return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+async function requestFormData<T>(
+  path: string,
+  formData: FormData,
+  options: { method?: "POST"; auth?: boolean; signal?: AbortSignal } = {},
+): Promise<T> {
+  const { method = "POST", auth = true, signal } = options;
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+
+  if (auth) {
+    const token = getStoredToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method,
+    headers,
+    body: formData,
+    signal,
+  });
+
+  if (!response.ok) {
+    const { message, code, details } = await parseErrorMessage(response);
+    const isGitHubTokenError = Boolean(code && code.startsWith("github_"));
+    if (response.status === 401 && auth && !isGitHubTokenError) {
+      unauthorizedHandler?.(code);
+    }
+    throw new ApiClientError(message, response.status, code, details);
   }
 
   return (await response.json()) as T;
@@ -261,6 +330,59 @@ export async function fetchCurrentUser(signal?: AbortSignal): Promise<User> {
   });
 }
 
+export async function updateProfile(
+  payload: ProfileUpdatePayload,
+): Promise<User> {
+  return requestJson<User>("/api/auth/me", {
+    method: "PATCH",
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function requestPasswordReset(
+  payload: ForgotPasswordPayload,
+): Promise<ForgotPasswordResponse> {
+  return requestJson<ForgotPasswordResponse>("/api/auth/forgot-password", {
+    method: "POST",
+    body: payload,
+    auth: false,
+  });
+}
+
+export async function validatePasswordResetToken(
+  token: string,
+): Promise<ResetPasswordValidateResponse> {
+  return requestJson<ResetPasswordValidateResponse>(
+    "/api/auth/reset-password/validate",
+    {
+      method: "POST",
+      body: { token },
+      auth: false,
+    },
+  );
+}
+
+export async function confirmPasswordReset(
+  payload: ResetPasswordPayload,
+): Promise<PasswordActionResponse> {
+  return requestJson<PasswordActionResponse>("/api/auth/reset-password", {
+    method: "POST",
+    body: payload,
+    auth: false,
+  });
+}
+
+export async function changePassword(
+  payload: ChangePasswordPayload,
+): Promise<PasswordActionResponse> {
+  return requestJson<PasswordActionResponse>("/api/auth/change-password", {
+    method: "POST",
+    body: payload,
+    auth: true,
+  });
+}
+
 // --- Projects ---
 
 export async function fetchProjects(
@@ -315,6 +437,7 @@ export async function deleteProject(projectId: string): Promise<void> {
 export interface ExperienceFilterParams {
   projectId?: string;
   experienceType?: ExperienceType | "";
+  verificationStatus?: VerificationStatus | "";
   page?: number;
   pageSize?: number;
 }
@@ -332,6 +455,9 @@ export async function fetchExperiences(
   }
   if (filters.experienceType) {
     params.set("experience_type", filters.experienceType);
+  }
+  if (filters.verificationStatus) {
+    params.set("verification_status", filters.verificationStatus);
   }
   return requestJson<PaginatedExperiencesResponse>(
     `/api/experiences?${params.toString()}`,
@@ -785,6 +911,126 @@ export async function analyzeProjectPullRequest(
     {
       method: "POST",
       body: payload,
+      signal,
+    },
+  );
+}
+
+export async function createIngestionCandidate(
+  projectId: string,
+  payload: IngestionCandidateCreatePayload,
+  signal?: AbortSignal,
+): Promise<IngestionCandidate> {
+  return requestJson<IngestionCandidate>(
+    `/api/projects/${encodeURIComponent(projectId)}/ingestion-candidates`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export interface DocumentUploadCandidatePayload {
+  file: File;
+  normalize_with_ai?: boolean;
+  title?: string | null;
+}
+
+export async function uploadDocumentIngestionCandidate(
+  projectId: string,
+  payload: DocumentUploadCandidatePayload,
+  signal?: AbortSignal,
+): Promise<IngestionCandidate> {
+  const formData = new FormData();
+  formData.append("file", payload.file);
+  formData.append(
+    "normalize_with_ai",
+    payload.normalize_with_ai ? "true" : "false",
+  );
+  const cleanedTitle = payload.title?.trim();
+  if (cleanedTitle) {
+    formData.append("title", cleanedTitle);
+  }
+  return requestFormData<IngestionCandidate>(
+    `/api/projects/${encodeURIComponent(projectId)}/ingestion-candidates/upload`,
+    formData,
+    { signal },
+  );
+}
+
+export async function fetchProjectIngestionCandidates(
+  projectId: string,
+  options: {
+    status?: IngestionCandidateStatus | "";
+    page?: number;
+    pageSize?: number;
+  } = {},
+  signal?: AbortSignal,
+): Promise<PaginatedIngestionCandidatesResponse> {
+  const params = new URLSearchParams({
+    page: String(options.page ?? 1),
+    page_size: String(options.pageSize ?? 15),
+  });
+  if (options.status) {
+    params.set("status", options.status);
+  }
+  return requestJson<PaginatedIngestionCandidatesResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/ingestion-candidates?${params.toString()}`,
+    { signal },
+  );
+}
+
+export async function fetchIngestionCandidate(
+  candidateId: string,
+  signal?: AbortSignal,
+): Promise<IngestionCandidate> {
+  return requestJson<IngestionCandidate>(
+    `/api/ingestion-candidates/${encodeURIComponent(candidateId)}`,
+    { signal },
+  );
+}
+
+export async function updateIngestionCandidate(
+  candidateId: string,
+  payload: IngestionCandidateUpdatePayload,
+  signal?: AbortSignal,
+): Promise<IngestionCandidate> {
+  return requestJson<IngestionCandidate>(
+    `/api/ingestion-candidates/${encodeURIComponent(candidateId)}`,
+    {
+      method: "PATCH",
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export async function approveIngestionCandidate(
+  candidateId: string,
+  reviewNotes?: string | null,
+  signal?: AbortSignal,
+): Promise<IngestionApproveResponse> {
+  return requestJson<IngestionApproveResponse>(
+    `/api/ingestion-candidates/${encodeURIComponent(candidateId)}/approve`,
+    {
+      method: "POST",
+      body: reviewNotes ? { review_notes: reviewNotes } : {},
+      signal,
+    },
+  );
+}
+
+export async function rejectIngestionCandidate(
+  candidateId: string,
+  reviewNotes?: string | null,
+  signal?: AbortSignal,
+): Promise<IngestionCandidate> {
+  return requestJson<IngestionCandidate>(
+    `/api/ingestion-candidates/${encodeURIComponent(candidateId)}/reject`,
+    {
+      method: "POST",
+      body: reviewNotes ? { review_notes: reviewNotes } : {},
       signal,
     },
   );

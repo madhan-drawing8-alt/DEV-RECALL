@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { LogOut, Settings as SettingsIcon, User as UserIcon } from "lucide-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { LogOut, User as UserIcon } from "lucide-react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   GitHubConnectionCard,
   type GitHubOAuthBanner,
 } from "../components/github/GitHubConnectionCard";
+import { ChangePasswordCard } from "../components/settings/ChangePasswordCard";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { PageHeader } from "../components/ui/PageHeader";
-import { PlaceholderPanel } from "../components/ui/PlaceholderPanel";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -51,11 +52,11 @@ function formatHindsightStatus(backend: BackendHealthState): string {
         ? `Connected (Server v${backend.health.hindsight_version})`
         : "Connected";
     case "disabled":
-      return "Disabled (SQLite-only mode)";
+      return "Disabled (Local storage only)";
     case "degraded":
-      return "Degraded (Partial connectivity — SQLite active)";
+      return "Degraded (Partial connectivity — Local storage active)";
     case "unreachable":
-      return "Unreachable (Outage — SQLite active)";
+      return "Unreachable (Outage — Local storage active)";
   }
 }
 
@@ -106,7 +107,7 @@ function formatGitHubRuntimeStatus(
     })`;
   }
   if (githubStatus.connected && githubStatus.github_login) {
-    return `Connected (@${githubStatus.github_login} · Read-Only)`;
+    return `Connected (@${githubStatus.github_login} · Read-Only Access)`;
   }
   return "Ready (Not Connected)";
 }
@@ -115,6 +116,7 @@ export function SettingsPage({ backend }: SettingsPageProps) {
   const { user, logout } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
 
   const [agentStatus, setAgentStatus] = useState<AgentStatusResponse | null>(
@@ -130,6 +132,8 @@ export function SettingsPage({ backend }: SettingsPageProps) {
     null,
   );
   const [githubRefreshTrigger, setGithubRefreshTrigger] = useState(0);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const handledCallbackRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -166,6 +170,17 @@ export function SettingsPage({ backend }: SettingsPageProps) {
   }, [searchParams, navigate, showToast]);
 
   useEffect(() => {
+    if (!location.hash) {
+      return;
+    }
+    const targetId = location.hash.slice(1);
+    const el = document.getElementById(targetId);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [location.hash]);
+
+  useEffect(() => {
     const controller = new AbortController();
     setIsLoadingAgentStatus(true);
     setAgentStatusError(false);
@@ -188,18 +203,24 @@ export function SettingsPage({ backend }: SettingsPageProps) {
   }, [backend.lastCheckedAt]);
 
   const handleLogout = async () => {
-    await logout();
-    showToast("Signed out.", "success");
-    navigate("/login", { replace: true });
+    setIsLoggingOut(true);
+    try {
+      await logout();
+      setLogoutConfirmOpen(false);
+      showToast("Signed out of your workspace session.", "success");
+      navigate("/login", { replace: true });
+    } finally {
+      setIsLoggingOut(false);
+    }
   };
 
   const runtimeConfig = [
     { label: "Interface Theme", value: "Dark (Default)" },
     { label: "Backend API Base URL", value: API_BASE_URL },
-    { label: "Authentication", value: "Enabled (Bearer JWT + SQLite Sessions)" },
-    { label: "Hindsight Memory", value: formatHindsightStatus(backend) },
+    { label: "Authentication", value: "Enabled (Session Tokens)" },
+    { label: "Persistent Memory (Hindsight)", value: formatHindsightStatus(backend) },
     {
-      label: "LLM Provider (AI Agent)",
+      label: "AI Provider (Engineering Agent)",
       value: formatLlmStatus(
         backend,
         agentStatus,
@@ -217,8 +238,18 @@ export function SettingsPage({ backend }: SettingsPageProps) {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Authenticated account details, GitHub App connection management, live runtime status, and upcoming integration scope."
-        badge={<StatusBadge variant="info">Phase 5 Active</StatusBadge>}
+        description="Manage your developer account, password security, GitHub App connection, and live runtime diagnostics."
+        badge={
+          <StatusBadge
+            variant={
+              backend.connectionState === "connected" ? "success" : "neutral"
+            }
+          >
+            {backend.connectionState === "connected"
+              ? "Active Workspace"
+              : "Workspace Settings"}
+          </StatusBadge>
+        }
       />
 
       {user ? (
@@ -230,14 +261,23 @@ export function SettingsPage({ backend }: SettingsPageProps) {
                 Authenticated Developer Account
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 self-start rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 sm:self-auto"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign Out
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                to="/profile"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+              >
+                <UserIcon className="h-3.5 w-3.5 text-indigo-400" />
+                Edit Profile
+              </Link>
+              <button
+                type="button"
+                onClick={() => setLogoutConfirmOpen(true)}
+                className="inline-flex items-center gap-1.5 self-start rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 sm:self-auto"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            </div>
           </div>
 
           <dl className="mt-4 divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/70 bg-zinc-950/60">
@@ -263,12 +303,20 @@ export function SettingsPage({ backend }: SettingsPageProps) {
         </section>
       ) : null}
 
-      <GitHubConnectionCard
-        oauthBanner={oauthBanner}
-        onDismissBanner={() => setOauthBanner(null)}
-        onStatusChange={setGithubStatus}
-        refreshTrigger={githubRefreshTrigger}
-      />
+      {user ? (
+        <div id="security">
+          <ChangePasswordCard />
+        </div>
+      ) : null}
+
+      <div id="github">
+        <GitHubConnectionCard
+          oauthBanner={oauthBanner}
+          onDismissBanner={() => setOauthBanner(null)}
+          onStatusChange={setGithubStatus}
+          refreshTrigger={githubRefreshTrigger}
+        />
+      </div>
 
       <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6">
         <h2 className="text-sm font-semibold text-zinc-100">
@@ -295,15 +343,15 @@ export function SettingsPage({ backend }: SettingsPageProps) {
         </dl>
       </section>
 
-      <PlaceholderPanel
-        icon={SettingsIcon}
-        title="Upcoming Team & Organization Capabilities"
-        phaseLabel="Phase 6+ Roadmap"
-        description="Read-only GitHub App OAuth, project repository linking, repository tree explorer, SQLite FTS5 code indexing, Agent Dual Retrieval, and read-only PR Intelligence are active."
-        plannedCapabilities={[
-          "Multi-member team workspaces and cross-developer memory sharing",
-          "Organization role-based access control and shared project scopes",
-        ]}
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        title="Sign Out of DEVRECALL"
+        description="Signing out revokes your current browser session token. You will need to sign back in to access your workspace."
+        confirmLabel="Sign Out"
+        submittingLabel="Signing out..."
+        isSubmitting={isLoggingOut}
+        onConfirm={() => void handleLogout()}
+        onCancel={() => setLogoutConfirmOpen(false)}
       />
     </div>
   );

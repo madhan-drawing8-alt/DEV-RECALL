@@ -24,6 +24,7 @@ class PullRequestSummary(BaseModel):
     updated_at: datetime | None = None
     merged_at: datetime | None = None
     body_preview: str | None = None
+    is_demo_fixture: bool = False
 
 
 class PullRequestListResponse(BaseModel):
@@ -35,6 +36,9 @@ class PullRequestListResponse(BaseModel):
     items: list[PullRequestSummary] = Field(default_factory=list)
     page: int = 1
     page_size: int = 20
+    is_demo_fixture: bool = False
+    data_source: Literal["github_api", "synthetic_demo_fixture"] = "github_api"
+    fixture_notice: str | None = None
 
 
 class PullRequestChangedFile(BaseModel):
@@ -71,6 +75,9 @@ class PullRequestDetailResponse(BaseModel):
     deletions: int = 0
     changed_files_count: int = 0
     changed_files: list[PullRequestChangedFile] = Field(default_factory=list)
+    is_demo_fixture: bool = False
+    data_source: Literal["github_api", "synthetic_demo_fixture"] = "github_api"
+    fixture_notice: str | None = None
 
 
 class PullRequestAnalyzeRequest(BaseModel):
@@ -133,6 +140,9 @@ class PullRequestAnalyzeResponse(BaseModel):
 
     llm_provider: str
     llm_model: str
+    is_demo_fixture: bool = False
+    data_source: Literal["github_api", "synthetic_demo_fixture"] = "github_api"
+    fixture_notice: str | None = None
     read_only_notice: str = (
         "Read-only PR intelligence: DEVRECALL never posts comments, submits reviews, "
         "or modifies pull requests on GitHub."

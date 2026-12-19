@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowLeft,
   ChevronRight,
   Copy,
   ExternalLink,
@@ -14,9 +13,11 @@ import {
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Breadcrumbs, type BreadcrumbSegment } from "../components/ui/Breadcrumbs";
 import { PageHeader } from "../components/ui/PageHeader";
 import { StatusBadge } from "../components/ui/StatusBadge";
+import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import {
   ApiClientError,
@@ -31,6 +32,7 @@ import type {
   GitHubTreeEntry,
   Project,
 } from "../types/api";
+import { recordRecentItem } from "../utils/recentHistory";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) {
@@ -72,7 +74,24 @@ function classifyExplorerError(error: unknown): {
 
 export function RepositoryExplorerPage() {
   const { projectId } = useParams<{ projectId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { user } = useAuth();
+
+  const urlPath = searchParams.get("path") ?? "";
+  const urlRef = searchParams.get("ref") ?? "";
+  const urlStartLineRaw = Number.parseInt(searchParams.get("startLine") ?? "", 10);
+  const urlEndLineRaw = Number.parseInt(searchParams.get("endLine") ?? "", 10);
+  const highlightStart =
+    Number.isFinite(urlStartLineRaw) && urlStartLineRaw > 0
+      ? urlStartLineRaw
+      : null;
+  const highlightEnd =
+    highlightStart !== null &&
+    Number.isFinite(urlEndLineRaw) &&
+    urlEndLineRaw >= highlightStart
+      ? urlEndLineRaw
+      : highlightStart;
 
   const [project, setProject] = useState<Project | null>(null);
   const [branches, setBranches] = useState<GitHubBranchItem[]>([]);
@@ -86,6 +105,8 @@ export function RepositoryExplorerPage() {
   const [isLoadingProject, setIsLoadingProject] = useState(true);
   const [isLoadingTree, setIsLoadingTree] = useState(false);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
+
+  const lineRowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
 
   const [pageError, setPageError] = useState<{
     kind: "rate_limit" | "reconnect" | "unlinked" | "generic";
@@ -158,12 +179,16 @@ export function RepositoryExplorerPage() {
         return;
       }
 
-      const initialRef = proj.github_link.default_branch || "";
+      const initialRef = urlRef || proj.github_link.default_branch || "";
       setSelectedRef(initialRef);
+
+      const parentDir = urlPath.includes("/")
+        ? urlPath.slice(0, urlPath.lastIndexOf("/"))
+        : "";
 
       const [branchesRes] = await Promise.all([
         fetchProjectGitHubBranches(projectId).catch(() => null),
-        loadDirectory(projectId, "", initialRef || null),
+        loadDirectory(projectId, parentDir, initialRef || null),
       ]);
       if (branchesRes) {
         setBranches(branchesRes.items);
@@ -171,16 +196,64 @@ export function RepositoryExplorerPage() {
           setSelectedRef(branchesRes.default_branch);
         }
       }
+      if (urlPath) {
+        await loadFile(projectId, urlPath, initialRef || null);
+      }
     } catch (error) {
       setPageError(classifyExplorerError(error));
     } finally {
       setIsLoadingProject(false);
     }
-  }, [projectId, loadDirectory]);
+  }, [projectId, urlPath, urlRef, loadDirectory, loadFile]);
 
   useEffect(() => {
     void initializeExplorer();
   }, [initializeExplorer]);
+
+  useEffect(() => {
+    if (!fileData || !project || !user?.id) {
+      return;
+    }
+    const targetRef = fileData.ref || selectedRef;
+    const href = `/projects/${project.id}/repository?path=${encodeURIComponent(fileData.path)}${
+      targetRef ? `&ref=${encodeURIComponent(targetRef)}` : ""
+    }`;
+    recordRecentItem(user.id, {
+      id: `file:${project.id}:${fileData.path}`,
+      type: "file",
+      title: fileData.name,
+      subtitle: project.github_link?.full_name || project.name,
+      breadcrumb: `${project.name} → ${fileData.path}`,
+      href,
+    });
+  }, [fileData, project, selectedRef, user?.id]);
+
+  useEffect(() => {
+    if (!fileData?.viewable || !highlightStart) {
+      return;
+    }
+    if (urlPath && fileData.path !== urlPath) {
+      return;
+    }
+    const rowEl = lineRowRefs.current[highlightStart];
+    if (rowEl) {
+      rowEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [fileData, highlightStart, urlPath]);
+
+  const updateUrlSelection = (
+    nextPath: string | null,
+    nextRef: string | null,
+  ) => {
+    const next = new URLSearchParams();
+    if (nextPath) {
+      next.set("path", nextPath);
+    }
+    if (nextRef) {
+      next.set("ref", nextRef);
+    }
+    setSearchParams(next, { replace: true });
+  };
 
   const breadcrumbs = useMemo(() => {
     if (!currentPath) {
@@ -201,8 +274,10 @@ export function RepositoryExplorerPage() {
       setFileData(null);
       setSelectedFilePath(null);
       setFileError(null);
+      updateUrlSelection(null, selectedRef || null);
       void loadDirectory(projectId, entry.path, selectedRef || null);
     } else {
+      updateUrlSelection(entry.path, selectedRef || null);
       void loadFile(projectId, entry.path, selectedRef || null);
     }
   };
@@ -215,6 +290,7 @@ export function RepositoryExplorerPage() {
     setFileData(null);
     setSelectedFilePath(null);
     setFileError(null);
+    updateUrlSelection(null, nextRef || null);
     void loadDirectory(projectId, "", nextRef);
   };
 
@@ -245,17 +321,29 @@ export function RepositoryExplorerPage() {
     );
   }
 
+  const pageBreadcrumbs: BreadcrumbSegment[] = [
+    { label: "Projects", to: "/projects" },
+    ...(project
+      ? [{ label: project.name, to: `/projects/${project.id}` }]
+      : []),
+    {
+      label: "Repository Explorer",
+      onClick: fileData
+        ? () => {
+            if (!projectId) return;
+            setFileData(null);
+            setSelectedFilePath(null);
+            updateUrlSelection(null, selectedRef || null);
+            void loadDirectory(projectId, "", selectedRef || null);
+          }
+        : undefined,
+    },
+    ...(fileData ? [{ label: fileData.path }] : []),
+  ];
+
   return (
     <div className="space-y-6">
-      <div>
-        <Link
-          to={projectId ? `/projects/${projectId}` : "/projects"}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-200"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to {project?.name || "Project"}
-        </Link>
-      </div>
+      <Breadcrumbs items={pageBreadcrumbs} />
 
       <PageHeader
         title="Repository Explorer"
@@ -602,19 +690,42 @@ export function RepositoryExplorerPage() {
                     <div className="max-h-[65vh] overflow-auto bg-[#0b0e14] p-4 font-mono text-xs leading-6 text-zinc-200">
                       <table className="w-full border-collapse">
                         <tbody>
-                          {lines.map((lineText, index) => (
-                            <tr
-                              key={index}
-                              className="hover:bg-zinc-900/60"
-                            >
-                              <td className="w-12 select-none pr-4 text-right align-top text-[11px] text-zinc-600">
-                                {index + 1}
-                              </td>
-                              <td className="whitespace-pre text-zinc-200">
-                                {lineText || " "}
-                              </td>
-                            </tr>
-                          ))}
+                          {lines.map((lineText, index) => {
+                            const lineNumber = index + 1;
+                            const isHighlighted =
+                              highlightStart !== null &&
+                              highlightEnd !== null &&
+                              (!urlPath || fileData.path === urlPath) &&
+                              lineNumber >= highlightStart &&
+                              lineNumber <= highlightEnd;
+                            return (
+                              <tr
+                                key={index}
+                                id={`code-line-${lineNumber}`}
+                                ref={(el) => {
+                                  lineRowRefs.current[lineNumber] = el;
+                                }}
+                                className={
+                                  isHighlighted
+                                    ? "border-l-2 border-indigo-400 bg-indigo-500/15"
+                                    : "hover:bg-zinc-900/60"
+                                }
+                              >
+                                <td
+                                  className={`w-12 select-none pr-4 text-right align-top text-[11px] ${
+                                    isHighlighted
+                                      ? "font-semibold text-indigo-300"
+                                      : "text-zinc-600"
+                                  }`}
+                                >
+                                  {lineNumber}
+                                </td>
+                                <td className="whitespace-pre text-zinc-200">
+                                  {lineText || " "}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
