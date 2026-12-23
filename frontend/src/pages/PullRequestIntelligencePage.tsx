@@ -19,6 +19,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { CreatePRKnowledgeDraftModal } from "../components/pullRequests/CreatePRKnowledgeDraftModal";
 import { PullRequestDiffTab } from "../components/pullRequests/PullRequestDiffTab";
 import { PullRequestSummaryTab } from "../components/pullRequests/PullRequestSummaryTab";
+import { CodePullRequestTabs } from "../components/projects/CodePullRequestTabs";
 import { Breadcrumbs, type BreadcrumbSegment } from "../components/ui/Breadcrumbs";
 import { PageHeader } from "../components/ui/PageHeader";
 import { StatusBadge } from "../components/ui/StatusBadge";
@@ -350,6 +351,9 @@ export function PullRequestIntelligencePage() {
   return (
     <div className="space-y-5">
       <Breadcrumbs items={prBreadcrumbs} />
+      {projectId ? (
+        <CodePullRequestTabs projectId={projectId} activeTab="pull-requests" />
+      ) : null}
 
       <PageHeader
         title="Pull Request Intelligence"

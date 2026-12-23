@@ -461,8 +461,8 @@ export function AgentPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="AI Engineering Agent"
-        description="Remember → Recall → Learn → Reuse: evaluate problems against Hindsight memories & code before deciding to REUSE, ADAPT, or CREATE."
+        title="AI Agent"
+        description="Analyze engineering problems against your team's memories and indexed code with evidence-backed recommendations."
         badge={
           <div className="flex flex-wrap items-center gap-2">
             {llmBadge}

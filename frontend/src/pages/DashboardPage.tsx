@@ -1,22 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
 import {
-  CompactSystemHealth,
-} from "../components/dashboard/CompactSystemHealth";
-import { ConnectedWorkspacePanel } from "../components/dashboard/ConnectedWorkspacePanel";
+  Bot,
+  BrainCircuit,
+  FileCode2,
+  FolderGit2,
+  GitPullRequest,
+  Plus,
+  Search,
+  Upload,
+} from "lucide-react";
+import { Link } from "react-router-dom";
 import { EngineeringActivityFeed } from "../components/dashboard/EngineeringActivityFeed";
-import { MemoryLifecycleHero } from "../components/dashboard/MemoryLifecycleHero";
-import {
-  type DashboardMetricsData,
-  MissionMetricsGrid,
-} from "../components/dashboard/MissionMetricsGrid";
-import { QuickActionsPanel } from "../components/dashboard/QuickActionsPanel";
 import { ExperienceDetailModal } from "../components/experiences/ExperienceDetailModal";
 import { ExperienceFormModal } from "../components/experiences/ExperienceFormModal";
 import { ProjectFormModal } from "../components/projects/ProjectFormModal";
+import { UniversalSearchModal } from "../components/search/UniversalSearchModal";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
-import { PageHeader } from "../components/ui/PageHeader";
-import { StatusBadge } from "../components/ui/StatusBadge";
+import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import type { BackendHealthState } from "../hooks/useBackendHealth";
 import {
@@ -25,43 +25,28 @@ import {
   createProject,
   deleteExperience,
   fetchAgentRuns,
-  fetchAgentStatus,
   fetchDashboardStats,
   fetchExperience,
-  fetchExperiences,
-  fetchGitHubStatus,
   fetchProjects,
   updateExperience,
 } from "../services/api";
 import type {
   AgentRunResponse,
-  AgentStatusResponse,
   DashboardStatsResponse,
   Experience,
   ExperiencePayload,
-  GitHubStatusResponse,
   Project,
   ProjectPayload,
 } from "../types/api";
+import {
+  formatRelativeTimestamp,
+  type RecentHistoryItem,
+  useRecentHistory,
+} from "../utils/recentHistory";
+import { getRepositoryIndexStatusMeta } from "../utils/statusLabels";
 
 interface DashboardPageProps {
   backend: BackendHealthState;
-}
-
-function getHeaderBadge(connectionState: BackendHealthState["connectionState"]): {
-  variant: "success" | "warning" | "error" | "neutral";
-  label: string;
-} {
-  switch (connectionState) {
-    case "connected":
-      return { variant: "success", label: "Platform Online" };
-    case "degraded":
-      return { variant: "warning", label: "Degraded" };
-    case "offline":
-      return { variant: "error", label: "Backend Offline" };
-    default:
-      return { variant: "neutral", label: "Checking..." };
-  }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -73,8 +58,25 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-export function DashboardPage({ backend }: DashboardPageProps) {
+function RecentIcon({ type }: { type: RecentHistoryItem["type"] }) {
+  switch (type) {
+    case "file":
+      return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-emerald-400/90" />;
+    case "memory":
+      return <BrainCircuit className="h-3.5 w-3.5 shrink-0 text-indigo-400/90" />;
+    case "project":
+      return <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-sky-400/90" />;
+    case "pull_request":
+      return <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-purple-400/90" />;
+    case "agent_run":
+      return <Bot className="h-3.5 w-3.5 shrink-0 text-amber-400/90" />;
+  }
+}
+
+export function DashboardPage({ backend: _backend }: DashboardPageProps) {
+  const { user } = useAuth();
   const { showToast } = useToast();
+  const { recentItems } = useRecentHistory();
 
   const [stats, setStats] = useState<DashboardStatsResponse | null>(null);
   const [statsError, setStatsError] = useState(false);
@@ -83,29 +85,13 @@ export function DashboardPage({ backend }: DashboardPageProps) {
   const [projectsTotal, setProjectsTotal] = useState<number | null>(null);
   const [projectsError, setProjectsError] = useState(false);
 
-  const [verifiedTotal, setVerifiedTotal] = useState<number | null>(null);
-  const [verifiedError, setVerifiedError] = useState(false);
-
   const [agentRuns, setAgentRuns] = useState<AgentRunResponse[]>([]);
-  const [agentRunsTotal, setAgentRunsTotal] = useState<number | null>(null);
   const [agentRunsError, setAgentRunsError] = useState(false);
-  const [provenOutcomesTotal, setProvenOutcomesTotal] = useState<number | null>(
-    null,
-  );
-
-  const [agentStatus, setAgentStatus] = useState<AgentStatusResponse | null>(
-    null,
-  );
-  const [agentStatusError, setAgentStatusError] = useState(false);
-
-  const [githubStatus, setGitHubStatus] = useState<GitHubStatusResponse | null>(
-    null,
-  );
-  const [githubStatusError, setGitHubStatusError] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
 
+  const [searchOpen, setSearchOpen] = useState(false);
   const [showProjectModal, setShowProjectModal] = useState(false);
   const [showExperienceModal, setShowExperienceModal] = useState(false);
   const [editingExperience, setEditingExperience] = useState<Experience | null>(
@@ -118,39 +104,19 @@ export function DashboardPage({ backend }: DashboardPageProps) {
     useState<Experience | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const loadDashboard = useCallback(async (signal?: AbortSignal) => {
+  const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     setIsLoading(true);
     setDashboardError(null);
 
-    const results = await Promise.allSettled([
+    const [statsRes, projectsRes, runsRes] = await Promise.allSettled([
       fetchDashboardStats(signal),
-      fetchProjects(1, 100, signal),
-      fetchExperiences(
-        { verificationStatus: "verified", page: 1, pageSize: 1 },
-        signal,
-      ),
-      fetchAgentRuns({ page: 1, pageSize: 8 }, signal),
-      fetchAgentRuns(
-        { outcomeStatus: "successfully_tested", page: 1, pageSize: 1 },
-        signal,
-      ),
-      fetchAgentStatus(signal),
-      fetchGitHubStatus(signal),
+      fetchProjects(1, 20, signal),
+      fetchAgentRuns({ page: 1, pageSize: 6 }, signal),
     ]);
 
     if (signal?.aborted) {
       return;
     }
-
-    const [
-      statsRes,
-      projectsRes,
-      verifiedRes,
-      runsRes,
-      provenRunsRes,
-      agentStatusRes,
-      githubStatusRes,
-    ] = results;
 
     if (statsRes.status === "fulfilled") {
       setStats(statsRes.value);
@@ -158,11 +124,11 @@ export function DashboardPage({ backend }: DashboardPageProps) {
     } else if (!isAbortError(statsRes.reason)) {
       setStats(null);
       setStatsError(true);
-      const errMsg =
+      setDashboardError(
         statsRes.reason instanceof ApiClientError
           ? statsRes.reason.message
-          : "Failed to load dashboard summary.";
-      setDashboardError(errMsg);
+          : "Unable to load workspace summary.",
+      );
     }
 
     if (projectsRes.status === "fulfilled") {
@@ -175,44 +141,12 @@ export function DashboardPage({ backend }: DashboardPageProps) {
       setProjectsError(true);
     }
 
-    if (verifiedRes.status === "fulfilled") {
-      setVerifiedTotal(verifiedRes.value.total);
-      setVerifiedError(false);
-    } else if (!isAbortError(verifiedRes.reason)) {
-      setVerifiedTotal(null);
-      setVerifiedError(true);
-    }
-
     if (runsRes.status === "fulfilled") {
       setAgentRuns(runsRes.value.items);
-      setAgentRunsTotal(runsRes.value.total);
       setAgentRunsError(false);
     } else if (!isAbortError(runsRes.reason)) {
       setAgentRuns([]);
-      setAgentRunsTotal(null);
       setAgentRunsError(true);
-    }
-
-    if (provenRunsRes.status === "fulfilled") {
-      setProvenOutcomesTotal(provenRunsRes.value.total);
-    } else if (!isAbortError(provenRunsRes.reason)) {
-      setProvenOutcomesTotal(null);
-    }
-
-    if (agentStatusRes.status === "fulfilled") {
-      setAgentStatus(agentStatusRes.value);
-      setAgentStatusError(false);
-    } else if (!isAbortError(agentStatusRes.reason)) {
-      setAgentStatus(null);
-      setAgentStatusError(true);
-    }
-
-    if (githubStatusRes.status === "fulfilled") {
-      setGitHubStatus(githubStatusRes.value);
-      setGitHubStatusError(false);
-    } else if (!isAbortError(githubStatusRes.reason)) {
-      setGitHubStatus(null);
-      setGitHubStatusError(true);
     }
 
     setIsLoading(false);
@@ -220,32 +154,27 @@ export function DashboardPage({ backend }: DashboardPageProps) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadDashboard(controller.signal);
+    void loadWorkspace(controller.signal);
     return () => controller.abort();
-  }, [loadDashboard]);
-
-  const handleRefreshAll = () => {
-    void backend.refresh();
-    void loadDashboard();
-  };
+  }, [loadWorkspace]);
 
   const handleCreateProject = async (payload: ProjectPayload) => {
     const created = await createProject(payload);
     showToast(`Project "${created.name}" created.`, "success");
-    await loadDashboard();
+    await loadWorkspace();
   };
 
   const handleSaveExperience = async (payload: ExperiencePayload) => {
     if (editingExperience) {
       const updated = await updateExperience(editingExperience.id, payload);
       setDetailExperience(updated);
-      showToast(`Experience "${updated.title}" updated.`, "success");
+      showToast(`Memory "${updated.title}" updated.`, "success");
     } else {
       const created = await createExperience(payload);
-      showToast(`Experience "${created.title}" captured.`, "success");
+      showToast(`Memory "${created.title}" captured.`, "success");
     }
     setEditingExperience(null);
-    await loadDashboard();
+    await loadWorkspace();
   };
 
   const handleOpenExperienceDetail = async (experienceId: string) => {
@@ -256,7 +185,7 @@ export function DashboardPage({ backend }: DashboardPageProps) {
       showToast(
         error instanceof ApiClientError
           ? error.message
-          : "Unable to load experience details.",
+          : "Unable to load memory details.",
         "error",
       );
     }
@@ -269,15 +198,15 @@ export function DashboardPage({ backend }: DashboardPageProps) {
     setIsDeleting(true);
     try {
       await deleteExperience(deletingExperience.id);
-      showToast(`Experience "${deletingExperience.title}" deleted.`, "success");
+      showToast(`Memory "${deletingExperience.title}" deleted.`, "success");
       setDeletingExperience(null);
       setDetailExperience(null);
-      await loadDashboard();
+      await loadWorkspace();
     } catch (error) {
       showToast(
         error instanceof ApiClientError
           ? error.message
-          : "Failed to delete experience.",
+          : "Failed to delete memory.",
         "error",
       );
     } finally {
@@ -285,11 +214,9 @@ export function DashboardPage({ backend }: DashboardPageProps) {
     }
   };
 
-  const handleCaptureExperienceAction = () => {
+  const handleNewMemory = () => {
     if (projects.length === 0) {
-      showToast(
-        "Create a project first so your engineering experience has a project home.",
-      );
+      showToast("Create a project first to store engineering memories.");
       setShowProjectModal(true);
       return;
     }
@@ -297,117 +224,255 @@ export function DashboardPage({ backend }: DashboardPageProps) {
     setShowExperienceModal(true);
   };
 
-  // Derive workspace repository & index totals strictly from loaded backend payloads.
-  const linkedProject =
-    projects.find((project) => project.github_link !== null && project.github_link !== undefined) ??
-    null;
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /mac/i.test(navigator.platform || navigator.userAgent);
+  const shortcutLabel = isMac ? "⌘K" : "Ctrl K";
 
-  const canFallbackLinkedCount =
-    !projectsError &&
-    projectsTotal !== null &&
-    projects.length >= projectsTotal;
-
-  const linkedRepositoriesCount = githubStatus
-    ? githubStatus.linked_repository_count
-    : canFallbackLinkedCount
-      ? projects.filter((project) => Boolean(project.github_link)).length
-      : null;
-
-  const linkedRepositoriesError =
-    githubStatus === null && !canFallbackLinkedCount && (githubStatusError || projectsError);
-
-  const indexedFilesTotal = projectsError
-    ? null
-    : projects.reduce(
-        (sum, project) => sum + (project.github_link?.indexed_files_count ?? 0),
-        0,
-      );
-
-  const indexedChunksTotal = projectsError
-    ? null
-    : projects.reduce(
-        (sum, project) =>
-          sum + (project.github_link?.indexed_chunks_count ?? 0),
-        0,
-      );
-
-  const indexedCodePartialScope =
-    !projectsError &&
-    projectsTotal !== null &&
-    projects.length < projectsTotal;
-
-  const metrics: DashboardMetricsData = {
-    totalExperiences: stats ? stats.total_experiences : null,
-    experiencesError: statsError,
-    experiencesByType: stats ? stats.experiences_by_type : null,
-    verifiedExperiences: verifiedTotal,
-    verifiedError,
-    agentRunsTotal,
-    agentRunsError,
-    provenOutcomesTotal,
-    linkedRepositories: linkedRepositoriesCount,
-    linkedRepositoriesError,
-    totalProjects: stats
-      ? stats.total_projects
-      : projectsTotal,
-    indexedFilesTotal,
-    indexedChunksTotal,
-    indexedCodePartialScope,
-    indexedCodeError: projectsError,
-    loading: isLoading,
-  };
-
-  const isBusy =
-    backend.connectionState === "checking" || backend.isRefreshing;
-  const headerBadge = getHeaderBadge(backend.connectionState);
+  const firstName =
+    user?.full_name?.trim().split(/\s+/)[0] || user?.username || "there";
+  const visibleProjects = projects.slice(0, 4);
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Dashboard"
-        description="Engineering memory mission control for active knowledge, agent learning, and connected repositories."
-        badge={
-          <StatusBadge variant={headerBadge.variant}>
-            {headerBadge.label}
-          </StatusBadge>
-        }
-        actions={
+    <div className="space-y-8">
+      {/* Minimal Workspace Header */}
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-100 sm:text-2xl">
+            Welcome back, {firstName}
+          </h1>
+          <p className="mt-1 text-sm text-zinc-400">
+            Your active projects, recent context, and engineering memories.
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            onClick={handleRefreshAll}
-            disabled={isBusy}
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
+            onClick={handleNewMemory}
+            className="inline-flex items-center gap-1.5 rounded-md bg-indigo-500 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-400"
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            {isBusy ? "Refreshing..." : "Refresh Workspace"}
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            New Memory
           </button>
-        }
-      />
+          <Link
+            to="/agent"
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-[#0d1016] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-900"
+          >
+            <Bot className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+            Ask Agent
+          </Link>
+        </div>
+      </header>
+
+      {/* Primary Search Entry */}
+      <div>
+        <button
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          className="flex w-full items-center justify-between gap-3 rounded-lg border border-zinc-800/80 bg-[#0d1016] px-4 py-3 text-left text-sm text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60"
+        >
+          <span className="flex min-w-0 items-center gap-3">
+            <Search className="h-4 w-4 shrink-0 text-zinc-500" aria-hidden="true" />
+            <span className="truncate">
+              Search memories, indexed code, projects, or pull requests...
+            </span>
+          </span>
+          <kbd className="hidden shrink-0 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-500 sm:inline-block">
+            {shortcutLabel}
+          </kbd>
+        </button>
+      </div>
 
       {dashboardError ? (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
           {dashboardError}
         </div>
       ) : null}
 
-      {/* A. Welcome / Hero + Remember -> Recall -> Learn -> Reuse */}
-      <MemoryLifecycleHero />
+      {/* Active Projects & Repositories */}
+      <section aria-label="Projects" className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
+            Projects
+          </h2>
+          <div className="flex items-center gap-3">
+            {projects.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowProjectModal(true)}
+                className="text-xs text-zinc-400 transition-colors hover:text-zinc-200"
+              >
+                + New project
+              </button>
+            ) : null}
+            <Link
+              to="/projects"
+              className="text-xs font-medium text-indigo-400 transition-colors hover:text-indigo-300"
+            >
+              {projectsTotal !== null && projectsTotal > visibleProjects.length
+                ? `View all (${projectsTotal})`
+                : "View all"}
+            </Link>
+          </div>
+        </div>
 
-      {/* B. Key Metrics */}
-      <MissionMetricsGrid metrics={metrics} />
+        {isLoading && projects.length === 0 ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {[0, 1].map((slot) => (
+              <div
+                key={slot}
+                className="h-24 animate-pulse rounded-lg border border-zinc-800/70 bg-[#0d1016]"
+              />
+            ))}
+          </div>
+        ) : projectsError ? (
+          <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-4 py-4 text-xs text-amber-200">
+            Unable to load projects right now.{" "}
+            <Link to="/projects" className="underline hover:text-amber-100">
+              Open Projects
+            </Link>
+          </div>
+        ) : visibleProjects.length === 0 ? (
+          /* Clean First-Time Onboarding Empty State */
+          <div className="rounded-lg border border-dashed border-zinc-800 bg-[#0d1016] px-6 py-10 text-center">
+            <h3 className="text-sm font-medium text-zinc-100">
+              Set up your workspace
+            </h3>
+            <p className="mx-auto mt-1 max-w-md text-xs text-zinc-500">
+              Create a project to organize engineering memories, link a GitHub
+              repository, or upload documentation into your Knowledge Inbox.
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowProjectModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-indigo-500 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-400"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Create a project
+              </button>
+              <Link
+                to="/integrations"
+                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800"
+              >
+                <FolderGit2 className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                Connect GitHub
+              </Link>
+              <Link
+                to="/inbox"
+                className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800"
+              >
+                <Upload className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                Upload a document
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {visibleProjects.map((project) => {
+              const link = project.github_link;
+              const indexMeta = link
+                ? getRepositoryIndexStatusMeta(link.index_status)
+                : null;
+              return (
+                <div
+                  key={project.id}
+                  className="flex flex-col justify-between rounded-lg border border-zinc-800/70 bg-[#0d1016] p-4 transition-colors hover:border-zinc-700/90"
+                >
+                  <div className="min-w-0">
+                    <Link
+                      to={`/projects/${project.id}`}
+                      className="text-sm font-medium text-zinc-100 transition-colors hover:text-indigo-300"
+                    >
+                      {project.name}
+                    </Link>
+                    {link ? (
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500">
+                        {link.full_name}
+                        {indexMeta
+                          ? ` · ${indexMeta.label} (${link.indexed_files_count} ${link.indexed_files_count === 1 ? "file" : "files"})`
+                          : ""}
+                      </p>
+                    ) : (
+                      <p className="mt-0.5 truncate text-xs text-zinc-500">
+                        No repository linked
+                      </p>
+                    )}
+                  </div>
 
-      {/* E. Quick Actions */}
-      <QuickActionsPanel
-        linkedProject={linkedProject}
-        hasProjects={projects.length > 0}
-        onCaptureExperience={handleCaptureExperienceAction}
-      />
+                  <div className="mt-3.5 flex flex-wrap items-center gap-3 border-t border-zinc-800/60 pt-2.5 text-xs">
+                    <Link
+                      to={`/memories?project=${project.id}`}
+                      className="text-zinc-400 transition-colors hover:text-zinc-100"
+                    >
+                      Memories
+                    </Link>
+                    {link ? (
+                      <>
+                        <Link
+                          to={`/projects/${project.id}/repository`}
+                          className="text-zinc-400 transition-colors hover:text-zinc-100"
+                        >
+                          Code
+                        </Link>
+                        <Link
+                          to={`/projects/${project.id}/pull-requests`}
+                          className="text-zinc-400 transition-colors hover:text-zinc-100"
+                        >
+                          Pull Requests
+                        </Link>
+                      </>
+                    ) : (
+                      <Link
+                        to={`/projects/${project.id}`}
+                        className="text-indigo-400 transition-colors hover:text-indigo-300"
+                      >
+                        Link repository
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
-      {/* C & D. Recent Engineering Activity + Connected Engineering Workspace */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      {/* Recently Viewed + Recent Activity */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <section aria-label="Recently viewed" className="space-y-3">
+          <h2 className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
+            Recently Viewed
+          </h2>
+          <div className="divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/70 bg-[#0d1016]">
+            {recentItems.length === 0 ? (
+              <p className="px-4 py-6 text-center text-xs text-zinc-500">
+                Memories, code files, projects, and PRs you open will appear
+                here.
+              </p>
+            ) : (
+              recentItems.slice(0, 5).map((item) => (
+                <Link
+                  key={item.id}
+                  to={item.href}
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-zinc-800/30"
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <RecentIcon type={item.type} />
+                    <span className="truncate font-medium text-zinc-200">
+                      {item.title}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-zinc-500">
+                    {formatRelativeTimestamp(item.viewedAt)}
+                  </span>
+                </Link>
+              ))
+            )}
+          </div>
+        </section>
+
         <EngineeringActivityFeed
           recentExperiences={stats?.recent_experiences ?? []}
           recentAgentRuns={agentRuns}
@@ -418,29 +483,13 @@ export function DashboardPage({ backend }: DashboardPageProps) {
             void handleOpenExperienceDetail(experienceId)
           }
         />
-
-        <ConnectedWorkspacePanel
-          projects={projects}
-          totalProjects={projectsTotal}
-          githubStatus={githubStatus}
-          loading={isLoading}
-          error={projectsError}
-          onNewProject={() => setShowProjectModal(true)}
-        />
       </div>
 
-      {/* F. System Health — Compact Status + Expandable Technical Diagnostics */}
-      <CompactSystemHealth
-        backend={backend}
-        agentStatus={agentStatus}
-        agentStatusError={agentStatusError}
-        githubStatus={githubStatus}
-        githubStatusError={githubStatusError}
-        isCheckingIntegrations={isLoading}
-        onRefreshAll={handleRefreshAll}
+      <UniversalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
       />
 
-      {/* Preserved Modals for Direct Dashboard Capture & Inspection */}
       <ProjectFormModal
         open={showProjectModal}
         onClose={() => setShowProjectModal(false)}
@@ -471,13 +520,13 @@ export function DashboardPage({ backend }: DashboardPageProps) {
 
       <ConfirmDialog
         open={Boolean(deletingExperience)}
-        title="Delete Engineering Experience"
+        title="Delete Engineering Memory"
         description={
           deletingExperience
             ? `Are you sure you want to delete "${deletingExperience.title}"? This action cannot be undone.`
             : ""
         }
-        confirmLabel="Delete Experience"
+        confirmLabel="Delete Memory"
         isSubmitting={isDeleting}
         onCancel={() => setDeletingExperience(null)}
         onConfirm={() => void handleDeleteExperience()}

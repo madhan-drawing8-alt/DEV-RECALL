@@ -12,8 +12,7 @@ import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import type { BackendHealthState } from "../hooks/useBackendHealth";
-import { API_BASE_URL, fetchAgentStatus } from "../services/api";
-import type { AgentStatusResponse, GitHubStatusResponse } from "../types/api";
+import type { GitHubStatusResponse } from "../types/api";
 
 interface SettingsPageProps {
   backend: BackendHealthState;
@@ -38,80 +37,6 @@ const GITHUB_CALLBACK_ERROR_MESSAGES: Record<string, string> = {
     "GitHub OAuth callback was missing required authorization parameters.",
 };
 
-function formatHindsightStatus(backend: BackendHealthState): string {
-  if (backend.connectionState === "offline") {
-    return "Backend Offline (Status Unknown)";
-  }
-  if (!backend.health) {
-    return "Checking...";
-  }
-
-  switch (backend.health.hindsight) {
-    case "connected":
-      return backend.health.hindsight_version
-        ? `Connected (Server v${backend.health.hindsight_version})`
-        : "Connected";
-    case "disabled":
-      return "Disabled (Local storage only)";
-    case "degraded":
-      return "Degraded (Partial connectivity — Local storage active)";
-    case "unreachable":
-      return "Unreachable (Outage — Local storage active)";
-  }
-}
-
-function formatLlmStatus(
-  backend: BackendHealthState,
-  agentStatus: AgentStatusResponse | null,
-  isLoading: boolean,
-  hasError: boolean,
-): string {
-  if (backend.connectionState === "offline") {
-    return "Backend Offline (Status Unknown)";
-  }
-  if (isLoading && !agentStatus) {
-    return "Checking...";
-  }
-  if (hasError || !agentStatus) {
-    return "Status Unavailable";
-  }
-
-  switch (agentStatus.llm_status) {
-    case "ready":
-      return `Ready (${agentStatus.llm_provider} · ${agentStatus.llm_model})`;
-    case "unconfigured":
-      return `Unconfigured (Missing: ${
-        agentStatus.missing_config.join(", ") || "LLM_API_KEY"
-      })`;
-    case "disabled":
-      return "Disabled (Set LLM_ENABLED=true in backend/.env)";
-  }
-}
-
-function formatGitHubRuntimeStatus(
-  backend: BackendHealthState,
-  githubStatus: GitHubStatusResponse | null,
-): string {
-  if (backend.connectionState === "offline") {
-    return "Backend Offline (Status Unknown)";
-  }
-  if (!githubStatus) {
-    return "Checking...";
-  }
-  if (githubStatus.status === "disabled") {
-    return "Disabled (Set GITHUB_ENABLED=true in backend/.env)";
-  }
-  if (githubStatus.status === "unconfigured") {
-    return `Unconfigured (Missing: ${
-      githubStatus.missing_config.join(", ") || "GitHub App settings"
-    })`;
-  }
-  if (githubStatus.connected && githubStatus.github_login) {
-    return `Connected (@${githubStatus.github_login} · Read-Only Access)`;
-  }
-  return "Ready (Not Connected)";
-}
-
 export function SettingsPage({ backend }: SettingsPageProps) {
   const { user, logout } = useAuth();
   const { showToast } = useToast();
@@ -119,13 +44,7 @@ export function SettingsPage({ backend }: SettingsPageProps) {
   const location = useLocation();
   const [searchParams] = useSearchParams();
 
-  const [agentStatus, setAgentStatus] = useState<AgentStatusResponse | null>(
-    null,
-  );
-  const [isLoadingAgentStatus, setIsLoadingAgentStatus] = useState(true);
-  const [agentStatusError, setAgentStatusError] = useState(false);
-
-  const [githubStatus, setGithubStatus] = useState<GitHubStatusResponse | null>(
+  const [, setGithubStatus] = useState<GitHubStatusResponse | null>(
     null,
   );
   const [oauthBanner, setOauthBanner] = useState<GitHubOAuthBanner | null>(
@@ -180,28 +99,6 @@ export function SettingsPage({ backend }: SettingsPageProps) {
     }
   }, [location.hash]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setIsLoadingAgentStatus(true);
-    setAgentStatusError(false);
-
-    fetchAgentStatus(controller.signal)
-      .then((resp) => {
-        setAgentStatus(resp);
-      })
-      .catch((error: unknown) => {
-        if ((error as Error).name === "AbortError") {
-          return;
-        }
-        setAgentStatusError(true);
-      })
-      .finally(() => {
-        setIsLoadingAgentStatus(false);
-      });
-
-    return () => controller.abort();
-  }, [backend.lastCheckedAt]);
-
   const handleLogout = async () => {
     setIsLoggingOut(true);
     try {
@@ -214,31 +111,11 @@ export function SettingsPage({ backend }: SettingsPageProps) {
     }
   };
 
-  const runtimeConfig = [
-    { label: "Interface Theme", value: "Dark (Default)" },
-    { label: "Backend API Base URL", value: API_BASE_URL },
-    { label: "Authentication", value: "Enabled (Session Tokens)" },
-    { label: "Persistent Memory (Hindsight)", value: formatHindsightStatus(backend) },
-    {
-      label: "AI Provider (Engineering Agent)",
-      value: formatLlmStatus(
-        backend,
-        agentStatus,
-        isLoadingAgentStatus,
-        agentStatusError,
-      ),
-    },
-    {
-      label: "GitHub Integration",
-      value: formatGitHubRuntimeStatus(backend, githubStatus),
-    },
-  ];
-
   return (
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Manage your developer account, password security, GitHub App connection, and live runtime diagnostics."
+        description="Manage your account, password security, and GitHub OAuth connection."
         badge={
           <StatusBadge
             variant={
@@ -318,29 +195,30 @@ export function SettingsPage({ backend }: SettingsPageProps) {
         />
       </div>
 
-      <section className="rounded-xl border border-zinc-800/80 bg-[#10131a] p-6">
-        <h2 className="text-sm font-semibold text-zinc-100">
-          Client Runtime Configuration
-        </h2>
-        <p className="mt-1 text-xs text-zinc-400">
-          Public frontend configuration and live backend runtime readiness.
-          Authentication secrets, Hindsight keys, LLM API keys, and GitHub App
-          credentials remain strictly on the backend.
-        </p>
-
-        <dl className="mt-4 divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/70 bg-zinc-950/60">
-          {runtimeConfig.map((row) => (
-            <div
-              key={row.label}
-              className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <dt className="text-xs font-medium text-zinc-400">{row.label}</dt>
-              <dd className="break-all font-mono text-xs text-zinc-200">
-                {row.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
+      <section className="flex flex-col gap-3 rounded-lg border border-zinc-800/70 bg-[#0d1016] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-sm font-medium text-zinc-100">
+            System &amp; Integration Status
+          </h2>
+          <p className="mt-0.5 text-xs text-zinc-500">
+            View live Backend API, SQLite, Hindsight Cloud, AI provider, and
+            repository indexing diagnostics.
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          <Link
+            to="/integrations"
+            className="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800"
+          >
+            Open Integrations
+          </Link>
+          <Link
+            to="/about"
+            className="text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200"
+          >
+            About
+          </Link>
+        </div>
       </section>
 
       <ConfirmDialog

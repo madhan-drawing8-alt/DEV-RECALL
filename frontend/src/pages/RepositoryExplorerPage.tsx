@@ -14,6 +14,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { CodePullRequestTabs } from "../components/projects/CodePullRequestTabs";
 import { Breadcrumbs, type BreadcrumbSegment } from "../components/ui/Breadcrumbs";
 import { PageHeader } from "../components/ui/PageHeader";
 import { StatusBadge } from "../components/ui/StatusBadge";
@@ -344,6 +345,9 @@ export function RepositoryExplorerPage() {
   return (
     <div className="space-y-6">
       <Breadcrumbs items={pageBreadcrumbs} />
+      {projectId ? (
+        <CodePullRequestTabs projectId={projectId} activeTab="code" />
+      ) : null}
 
       <PageHeader
         title="Repository Explorer"

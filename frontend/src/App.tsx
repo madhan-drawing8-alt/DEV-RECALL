@@ -4,10 +4,12 @@ import { AppLayout } from "./components/layout/AppLayout";
 import { AuthProvider } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { useBackendHealth } from "./hooks/useBackendHealth";
+import { AboutPage } from "./pages/AboutPage";
 import { AgentPage } from "./pages/AgentPage";
 import { CandidateReviewPage } from "./pages/CandidateReviewPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
+import { IntegrationsPage } from "./pages/IntegrationsPage";
 import { KnowledgeInboxPage } from "./pages/KnowledgeInboxPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MemoriesPage } from "./pages/MemoriesPage";
@@ -23,6 +25,11 @@ import { SettingsPage } from "./pages/SettingsPage";
 
 function AppRoutes() {
   const backend = useBackendHealth();
+  const layoutProps = {
+    connectionState: backend.connectionState,
+    version: backend.health?.version ?? null,
+    demoMode: Boolean(backend.health?.demo_mode),
+  };
 
   return (
     <Routes>
@@ -35,7 +42,7 @@ function AppRoutes() {
         path="/"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <DashboardPage backend={backend} />
             </AppLayout>
           </ProtectedRoute>
@@ -45,7 +52,7 @@ function AppRoutes() {
         path="/projects"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <ProjectsPage />
             </AppLayout>
           </ProtectedRoute>
@@ -55,7 +62,7 @@ function AppRoutes() {
         path="/projects/:projectId"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <ProjectDetailPage />
             </AppLayout>
           </ProtectedRoute>
@@ -65,7 +72,7 @@ function AppRoutes() {
         path="/projects/:projectId/repository"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <RepositoryExplorerPage />
             </AppLayout>
           </ProtectedRoute>
@@ -75,7 +82,7 @@ function AppRoutes() {
         path="/projects/:projectId/pull-requests"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <PullRequestIntelligencePage />
             </AppLayout>
           </ProtectedRoute>
@@ -85,7 +92,7 @@ function AppRoutes() {
         path="/memories"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <MemoriesPage />
             </AppLayout>
           </ProtectedRoute>
@@ -95,7 +102,7 @@ function AppRoutes() {
         path="/inbox"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <KnowledgeInboxPage />
             </AppLayout>
           </ProtectedRoute>
@@ -105,7 +112,7 @@ function AppRoutes() {
         path="/inbox/:candidateId"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <CandidateReviewPage />
             </AppLayout>
           </ProtectedRoute>
@@ -115,7 +122,7 @@ function AppRoutes() {
         path="/search"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <SearchPage />
             </AppLayout>
           </ProtectedRoute>
@@ -125,8 +132,28 @@ function AppRoutes() {
         path="/agent"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <AgentPage />
+            </AppLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/integrations"
+        element={
+          <ProtectedRoute>
+            <AppLayout {...layoutProps}>
+              <IntegrationsPage backend={backend} />
+            </AppLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/about"
+        element={
+          <ProtectedRoute>
+            <AppLayout {...layoutProps}>
+              <AboutPage version={backend.health?.version ?? null} />
             </AppLayout>
           </ProtectedRoute>
         }
@@ -135,7 +162,7 @@ function AppRoutes() {
         path="/profile"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <ProfilePage />
             </AppLayout>
           </ProtectedRoute>
@@ -145,7 +172,7 @@ function AppRoutes() {
         path="/settings"
         element={
           <ProtectedRoute>
-            <AppLayout connectionState={backend.connectionState} demoMode={Boolean(backend.health?.demo_mode)}>
+            <AppLayout {...layoutProps}>
               <SettingsPage backend={backend} />
             </AppLayout>
           </ProtectedRoute>
